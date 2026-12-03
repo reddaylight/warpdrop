@@ -1,7 +1,7 @@
 'use strict';
 
-// Boost libuv disk I/O thread pool BEFORE any fs operations so 6+ parallel TCP lanes don't bottleneck on disk threads
-process.env.UV_THREADPOOL_SIZE = '16';
+// Boost libuv disk I/O thread pool BEFORE any fs operations so 8+ lanes × 4 pipelined writes never stall on disk threads
+process.env.UV_THREADPOOL_SIZE = '32';
 
 const path = require('path');
 const fs = require('fs');

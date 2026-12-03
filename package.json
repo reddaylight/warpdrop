@@ -1,12 +1,13 @@
 {
   "name": "warpdrop",
   "productName": "WarpDrop",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "High-speed cross-platform LAN file and folder transfer app for macOS and Windows",
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node tests/run-tests.js",
+    "bench": "node tests/benchmark.js",
     "icons": "node scripts/generate-icons.js",
     "checksums": "node scripts/checksums.js dist",
     "build:mac": "electron-builder --mac --arm64",

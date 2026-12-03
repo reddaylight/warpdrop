@@ -17,7 +17,7 @@ class SettingsStore {
       deviceId: crypto.randomUUID(),
       deviceName: getDefaultDeviceName(),
       saveDir: path.join(downloadsDir, 'WarpDrop'),
-      maxLanes: 6,
+      maxLanes: 8,
       autoAccept: false,
       trustedDeviceIds: [],
       minimizeToTray: true,
@@ -34,7 +34,7 @@ class SettingsStore {
           ...parsed,
           trustedDeviceIds: Array.isArray(parsed.trustedDeviceIds) ? parsed.trustedDeviceIds : [],
         };
-        merged.maxLanes = Math.max(1, Math.min(8, Number(merged.maxLanes) || 6));
+        merged.maxLanes = Math.max(1, Math.min(12, Number(merged.maxLanes) || 8));
         if (!merged.deviceId) merged.deviceId = crypto.randomUUID();
         if (!merged.deviceName) merged.deviceName = getDefaultDeviceName();
         if (!merged.saveDir) merged.saveDir = this.defaults.saveDir;
@@ -70,7 +70,7 @@ class SettingsStore {
       this.data.saveDir = path.resolve(patch.saveDir.trim());
     }
     if (patch.maxLanes !== undefined) {
-      this.data.maxLanes = Math.max(1, Math.min(8, Number(patch.maxLanes) || 6));
+      this.data.maxLanes = Math.max(1, Math.min(12, Number(patch.maxLanes) || 8));
     }
     if (typeof patch.autoAccept === 'boolean') {
       this.data.autoAccept = patch.autoAccept;

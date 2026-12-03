@@ -21,17 +21,21 @@ const REVERSE_CONTROL_AUTH_SIZE = 16; // [16B transferId hex/ascii]
 const DATA_LANE_AUTH_SIZE = 17; // [16B transferId hex/ascii][1B laneId]
 
 const MAX_CONTROL_MSG_BYTES = 64 * 1024 * 1024; // 64MB (handles 100k+ file folder manifests)
-const MAX_CHUNK_PAYLOAD = 8 * 1024 * 1024; // 8MB safety cap per frame
+const MAX_CHUNK_PAYLOAD = 16 * 1024 * 1024; // 16MB safety cap per frame
 
-// Throughput tuning constants
+// Throughput tuning constants (v1.3 Turbo Engine)
 const DEFAULT_DISCOVERY_PORT = 41234;
 const DEFAULT_TRANSFER_PORT = 41235;
 const MULTICAST_ADDR = '239.255.77.88';
 
-const DEFAULT_LANES = 6;
-const LARGE_FILE_THRESHOLD = 4 * 1024 * 1024; // >= 4MB files split across all parallel lanes
-const CHUNK_SIZE = 2 * 1024 * 1024; // 2MB parallel chunk size
-const SOCKET_HWM = 2 * 1024 * 1024; // 2MB socket buffer highWaterMark
+const DEFAULT_LANES = 8;
+const MAX_LANES = 12;
+const MEDIUM_FILE_THRESHOLD = 2 * 1024 * 1024;  // 2 MB .. 32 MB -> 1 MB chunks (lights up all 8 lanes fast!)
+const LARGE_FILE_THRESHOLD = 32 * 1024 * 1024;  // >= 32 MB -> 4 MB chunks (minimal syscall & framing overhead!)
+const MEDIUM_CHUNK_SIZE = 1 * 1024 * 1024;      // 1 MB
+const LARGE_CHUNK_SIZE = 4 * 1024 * 1024;       // 4 MB
+const CHUNK_SIZE = LARGE_CHUNK_SIZE;
+const SOCKET_HWM = 4 * 1024 * 1024;             // 4 MB high-BDP socket buffer
 
 function buildHandshake(role) {
   const buf = Buffer.allocUnsafe(HANDSHAKE_SIZE);
@@ -84,10 +88,11 @@ function encodeControlMessage(obj) {
   return frame;
 }
 
-// Incremental zero-copy-friendly buffer accumulator for TCP streams
+// O(1)-head-indexed zero-copy-friendly buffer accumulator for high-speed TCP streams
 class StreamReader {
   constructor() {
     this.chunks = [];
+    this.head = 0;
     this.length = 0;
   }
 
@@ -97,10 +102,21 @@ class StreamReader {
     this.length += chunk.length;
   }
 
+  _compactIfNeeded() {
+    if (this.head >= this.chunks.length) {
+      this.chunks.length = 0;
+      this.head = 0;
+    } else if (this.head > 64 && this.head * 2 >= this.chunks.length) {
+      this.chunks = this.chunks.slice(this.head);
+      this.head = 0;
+    }
+  }
+
   peekUInt32BE() {
     if (this.length < 4) return null;
-    if (this.chunks[0].length >= 4) {
-      return this.chunks[0].readUInt32BE(0);
+    const first = this.chunks[this.head];
+    if (first.length >= 4) {
+      return first.readUInt32BE(0);
     }
     const tmp = this._consolidatePrefix(4);
     return tmp.readUInt32BE(0);
@@ -110,15 +126,17 @@ class StreamReader {
     if (n === 0) return Buffer.alloc(0);
     if (this.length < n) return null;
 
-    const first = this.chunks[0];
+    const first = this.chunks[this.head];
     if (first.length === n) {
-      this.chunks.shift();
+      this.chunks[this.head] = null;
+      this.head++;
       this.length -= n;
+      this._compactIfNeeded();
       return first;
     }
     if (first.length > n) {
       const out = first.subarray(0, n);
-      this.chunks[0] = first.subarray(n);
+      this.chunks[this.head] = first.subarray(n);
       this.length -= n;
       return out;
     }
@@ -126,26 +144,28 @@ class StreamReader {
     const out = Buffer.allocUnsafe(n);
     let offset = 0;
     while (offset < n) {
-      const head = this.chunks[0];
+      const headBuf = this.chunks[this.head];
       const need = n - offset;
-      if (head.length <= need) {
-        head.copy(out, offset);
-        offset += head.length;
-        this.chunks.shift();
+      if (headBuf.length <= need) {
+        headBuf.copy(out, offset);
+        offset += headBuf.length;
+        this.chunks[this.head] = null;
+        this.head++;
       } else {
-        head.copy(out, offset, 0, need);
-        this.chunks[0] = head.subarray(need);
+        headBuf.copy(out, offset, 0, need);
+        this.chunks[this.head] = headBuf.subarray(need);
         offset += need;
       }
     }
     this.length -= n;
+    this._compactIfNeeded();
     return out;
   }
 
   _consolidatePrefix(n) {
     const out = Buffer.allocUnsafe(n);
     let offset = 0;
-    let idx = 0;
+    let idx = this.head;
     while (offset < n && idx < this.chunks.length) {
       const c = this.chunks[idx];
       const take = Math.min(c.length, n - offset);
@@ -178,7 +198,11 @@ module.exports = {
   DEFAULT_TRANSFER_PORT,
   MULTICAST_ADDR,
   DEFAULT_LANES,
+  MAX_LANES,
+  MEDIUM_FILE_THRESHOLD,
   LARGE_FILE_THRESHOLD,
+  MEDIUM_CHUNK_SIZE,
+  LARGE_CHUNK_SIZE,
   CHUNK_SIZE,
   SOCKET_HWM,
   buildHandshake,

@@ -5,6 +5,17 @@ All notable changes to **WarpDrop** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-03
+
+### Performance (Turbo Engine)
+- **发送端双缓冲异步预读（Read-Ahead Prefetch）**：发送当前数据块的同时并行从磁盘预读下一块，彻底消除磁盘读取与 TCP 发送交替空转。
+- **接收端每通道 4 路并发异步落盘流水线**：解析帧与校验 CRC32 后立即异步派发至 32 线程 libuv 磁盘池，大幅掩盖 Windows NTFS 与 SSD 写盘延迟，避免 TCP 接收窗口收缩。
+- **自适应分片 + 4 MB 高带宽时延积 Socket 缓冲**：`< 2 MB` 小文件整文件流水线；`2–32 MB` 中等文件按 `1 MB` 分片快速吃满全部通道；`>= 32 MB` 大文件按 `4 MB` 分片将系统调用减半。
+- **大文件空间预分配（`truncate`）+ 目录/0B 文件并发批建**：消除 8 通道并发随机写时的文件尾扩展锁争用与磁盘碎片。
+- **`StreamReader` O(1) 头指针队列 + 帧头缓存解析**：彻底消除组装 4 MB 数据块时的重复帧头内存分配。
+- **智能路由缓存**：自动记住曾走反向穿透的对端设备，后续传输 **0 ms** 直接走常驻 TCP 信令秒连，不再等待 1.5s 直连超时。
+- **默认并行通道提升至 8 通道**（设置页支持 `1–12` 通道调节），`UV_THREADPOOL_SIZE` 提升至 `32`。
+
 ## [1.2.0] - 2026-12-03
 
 ### Fixed & Improved

@@ -681,8 +681,8 @@ function syncSettingsForm() {
   if (!state.settings) return;
   el.settingDeviceName.value = state.settings.deviceName || '';
   el.settingSaveDir.value = state.settings.saveDir || '';
-  el.settingLanes.value = String(state.settings.maxLanes || 6);
-  el.lanesValue.textContent = `${state.settings.maxLanes || 6} 通道`;
+  el.settingLanes.value = String(state.settings.maxLanes || 8);
+  el.lanesValue.textContent = `${state.settings.maxLanes || 8} 通道`;
   el.settingAutoAccept.checked = Boolean(state.settings.autoAccept);
   el.settingMinimizeTray.checked = Boolean(state.settings.minimizeToTray);
   const count = (state.settings.trustedDeviceIds || []).length;

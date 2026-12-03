@@ -26,8 +26,11 @@ const {
   MAX_CHUNK_PAYLOAD,
   DEFAULT_TRANSFER_PORT,
   DEFAULT_LANES,
+  MAX_LANES,
+  MEDIUM_FILE_THRESHOLD,
   LARGE_FILE_THRESHOLD,
-  CHUNK_SIZE,
+  MEDIUM_CHUNK_SIZE,
+  LARGE_CHUNK_SIZE,
   SOCKET_HWM,
   buildHandshake,
   buildReverseControlAuth,
@@ -85,7 +88,7 @@ class WriteFilePool {
     }
   }
 
-  writeAt(fileIndex, fullPath, buffer, offset) {
+  writeAt(fileIndex, fullPath, buffer, offset, expectedSize = 0) {
     if (this.aborted) {
       return Promise.reject(new Error('传输已取消'));
     }
@@ -109,7 +112,12 @@ class WriteFilePool {
             entry.opening = (async () => {
               await this._evictIfNeeded();
               if (this.aborted) throw new Error('传输已取消');
-              return await fsp.open(fullPath, flags);
+              const fh = await fsp.open(fullPath, flags);
+              // Pre-allocate contiguous space for large files to eliminate parallel EOF lock contention
+              if (flags === 'w' && expectedSize >= 8 * 1024 * 1024) {
+                await fh.truncate(expectedSize).catch(() => {});
+              }
+              return fh;
             })().finally(() => {
               entry.opening = null;
             });
@@ -423,6 +431,7 @@ class TransferEngine extends EventEmitter {
     this.signalSockets = new Map();         // peerId -> net.Socket (persistent firewall-proof TCP signal link)
     this.signalConnecting = new Set();
     this.signalCooldown = new Map();        // peerId -> timestamp until next outbound signal retry
+    this.peerRouteCache = new Map();        // peerId -> { mode: 'direct'|'reverse', ip, expiresAt }
   }
 
   async start() {
@@ -869,7 +878,7 @@ class TransferEngine extends EventEmitter {
           const topLevel = Array.isArray(manifest.topLevel) ? manifest.topLevel : [];
 
           const settings = this.getSettings();
-          const requestedLanes = Math.max(1, Math.min(8, Number(msg.lanes) || settings.maxLanes || DEFAULT_LANES));
+          const requestedLanes = Math.max(1, Math.min(MAX_LANES, Number(msg.lanes) || settings.maxLanes || DEFAULT_LANES));
           const sender = {
             id: String(msg.sender?.id || 'unknown'),
             name: String(msg.sender?.name || socket.remoteAddress || '未知设备'),
@@ -911,7 +920,7 @@ class TransferEngine extends EventEmitter {
             createdTopPaths: [],
             savePath: settings.saveDir,
             revealPath: null,
-            writePool: new WriteFilePool(32),
+            writePool: new WriteFilePool(48),
             tracker: new SpeedTracker(),
             progressTimer: null,
             createdAt: Date.now(),
@@ -1020,18 +1029,25 @@ class TransferEngine extends EventEmitter {
         session.createdTopPaths = resolvedFiles.map((f) => f.fullPath);
       }
 
+      // 1. Pre-create all directories in depth-grouped concurrent batches
       const sortedDirs = Array.from(dirSet).sort((a, b) => a.length - b.length);
-      for (const dirPath of sortedDirs) {
-        await fsp.mkdir(dirPath, { recursive: true });
+      const MKDIR_BATCH = 16;
+      for (let i = 0; i < sortedDirs.length; i += MKDIR_BATCH) {
+        await Promise.all(
+          sortedDirs.slice(i, i + MKDIR_BATCH).map((dirPath) => fsp.mkdir(dirPath, { recursive: true }))
+        );
       }
 
-      // 2. Create all 0-byte empty files immediately
-      for (let i = 0; i < resolvedFiles.length; i++) {
-        if (resolvedFiles[i].size === 0) {
-          const fh = await fsp.open(resolvedFiles[i].fullPath, 'w');
-          await fh.close();
-          session.filesDone++;
-        }
+      // 2. Create all 0-byte empty files in concurrent batches
+      const emptyFiles = resolvedFiles.filter((f) => f.size === 0);
+      for (let i = 0; i < emptyFiles.length; i += 16) {
+        await Promise.all(
+          emptyFiles.slice(i, i + 16).map(async (f) => {
+            const fh = await fsp.open(f.fullPath, 'w');
+            await fh.close();
+            session.filesDone++;
+          })
+        );
       }
 
       session.resolvedFiles = resolvedFiles;
@@ -1119,9 +1135,16 @@ class TransferEngine extends EventEmitter {
     let pumping = false;
     let laneFinished = false;
     let socketClosed = false;
+    let pendingHdr = null; // Cached parsed 21B frame header (avoids re-parsing across 64KB TCP segments!)
     let neededBytes = authenticated ? CHUNK_HEADER_SIZE : DATA_LANE_AUTH_SIZE;
-    const PAUSE_THRESHOLD = 4 * 1024 * 1024;
-    const RESUME_THRESHOLD = 2 * 1024 * 1024;
+
+    // Pipelined async disk writes per lane — hides NTFS/APFS disk write latency behind TCP reception!
+    const MAX_INFLIGHT_WRITES = 4;
+    const MAX_INFLIGHT_BYTES = 16 * 1024 * 1024;
+    const PAUSE_THRESHOLD = 12 * 1024 * 1024;
+    const RESUME_THRESHOLD = 6 * 1024 * 1024;
+    const inFlightWrites = new Set();
+    let inFlightBytes = 0;
 
     const failLane = async (errMsg) => {
       if (laneFinished) return;
@@ -1136,6 +1159,17 @@ class TransferEngine extends EventEmitter {
         this._closeSessionSockets(session);
         await this._cleanupPartialFiles(session);
         this._emitTransfer(session);
+      }
+    };
+
+    const canAcceptMoreWrites = () =>
+      inFlightWrites.size < MAX_INFLIGHT_WRITES && inFlightBytes < MAX_INFLIGHT_BYTES;
+
+    const maybeResumeSocket = () => {
+      if (!laneFinished && !socket.destroyed && socket.isPaused()) {
+        if (reader.length < RESUME_THRESHOLD && canAcceptMoreWrites()) {
+          socket.resume();
+        }
       }
     };
 
@@ -1160,51 +1194,68 @@ class TransferEngine extends EventEmitter {
           session.dataSockets.add(socket);
         }
 
-        // Step 2: Continuously parse & write binary frames with backpressure
-        while (session.status === 'transferring' && !laneFinished) {
-          neededBytes = CHUNK_HEADER_SIZE;
-          if (reader.length < CHUNK_HEADER_SIZE) break;
-
-          // Peek header without consuming until full payload arrives
-          const hdr = reader._consolidatePrefix(CHUNK_HEADER_SIZE);
-          const frameType = hdr[0];
-
-          if (frameType === FRAME_LANE_DONE) {
-            reader.consume(CHUNK_HEADER_SIZE);
-            laneFinished = true;
-            session.lanesDone++;
-            session.dataSockets.delete(socket);
-            socket.end();
-            await this._checkReceiveComplete(session);
-            return;
-          }
-
-          if (frameType !== FRAME_CHUNK) {
-            await failLane(`未知数据帧类型: 0x${frameType.toString(16)}`);
-            return;
-          }
-
-          const fileIndex = hdr.readUInt32BE(1);
-          const offset = Number(hdr.readBigUInt64BE(5));
-          const payloadLen = hdr.readUInt32BE(13);
-          const expectedCrc = hdr.readUInt32BE(17);
-
-          if (payloadLen > MAX_CHUNK_PAYLOAD) {
-            await failLane(`数据块超过上限: ${payloadLen}`);
-            return;
-          }
-
-          neededBytes = CHUNK_HEADER_SIZE + payloadLen;
-          if (reader.length < neededBytes) {
-            // Wait for remaining payload bytes to arrive
-            if (socket.isPaused()) socket.resume();
+        // Step 2: Continuously parse frames & dispatch pipelined async disk writes
+        while (session.status === 'transferring' && !session.aborted && !laneFinished) {
+          if (!canAcceptMoreWrites()) {
+            if (!socket.destroyed && !socket.isPaused()) socket.pause();
             break;
           }
 
-          reader.consume(CHUNK_HEADER_SIZE);
+          // Parse 21-byte frame header ONCE and cache until full payload arrives
+          if (!pendingHdr) {
+            neededBytes = CHUNK_HEADER_SIZE;
+            if (reader.length < CHUNK_HEADER_SIZE) break;
+
+            const hdr = reader.consume(CHUNK_HEADER_SIZE);
+            const frameType = hdr[0];
+
+            if (frameType === FRAME_LANE_DONE) {
+              laneFinished = true;
+              session.dataSockets.delete(socket);
+              socket.end();
+              if (inFlightWrites.size > 0) {
+                await Promise.allSettled(Array.from(inFlightWrites));
+              }
+              if (session.status === 'transferring' && !session.aborted) {
+                session.lanesDone++;
+                await this._checkReceiveComplete(session);
+              }
+              return;
+            }
+
+            if (frameType !== FRAME_CHUNK) {
+              await failLane(`未知数据帧类型: 0x${frameType.toString(16)}`);
+              return;
+            }
+
+            const payloadLen = hdr.readUInt32BE(13);
+            if (payloadLen > MAX_CHUNK_PAYLOAD) {
+              await failLane(`数据块超过上限: ${payloadLen}`);
+              return;
+            }
+
+            pendingHdr = {
+              fileIndex: hdr.readUInt32BE(1),
+              offset: Number(hdr.readBigUInt64BE(5)),
+              payloadLen,
+              expectedCrc: hdr.readUInt32BE(17),
+            };
+          }
+
+          neededBytes = pendingHdr.payloadLen;
+          if (reader.length < neededBytes) {
+            if (!socket.destroyed && socket.isPaused() && canAcceptMoreWrites()) {
+              socket.resume();
+            }
+            break;
+          }
+
+          const { fileIndex, offset, payloadLen, expectedCrc } = pendingHdr;
+          pendingHdr = null;
+          neededBytes = CHUNK_HEADER_SIZE;
           const payload = reader.consume(payloadLen);
 
-          // Verify hardware-speed CRC32 before writing
+          // Hardware-speed C++ CRC32 verification before dispatching disk write
           const actualCrc = fastCrc32(payload);
           if (actualCrc !== expectedCrc) {
             await failLane(`数据块 CRC32 校验失败 (file #${fileIndex}, offset ${offset})`);
@@ -1217,31 +1268,60 @@ class TransferEngine extends EventEmitter {
             return;
           }
 
-          await session.writePool.writeAt(fileIndex, fileEntry.fullPath, payload, offset);
+          // Dispatch async disk write into libuv threadpool without blocking next TCP frame!
+          inFlightBytes += payloadLen;
+          const writeTask = (async () => {
+            try {
+              await session.writePool.writeAt(fileIndex, fileEntry.fullPath, payload, offset, fileEntry.size);
+              if (session.aborted || session.status !== 'transferring') return;
 
-          session.fileBytesWritten[fileIndex] += payloadLen;
-          session.bytesDone += payloadLen;
+              session.fileBytesWritten[fileIndex] += payloadLen;
+              session.bytesDone += payloadLen;
 
-          if (session.fileBytesWritten[fileIndex] >= fileEntry.size) {
-            session.filesDone++;
-            await session.writePool.closeFile(fileIndex);
-            if (fileEntry.mtimeMs > 0) {
-              const mtimeSec = fileEntry.mtimeMs / 1000;
-              fsp.utimes(fileEntry.fullPath, mtimeSec, mtimeSec).catch(() => {});
+              if (session.fileBytesWritten[fileIndex] >= fileEntry.size) {
+                session.filesDone++;
+                await session.writePool.closeFile(fileIndex);
+                if (fileEntry.mtimeMs > 0 && session.totalFiles <= 500) {
+                  const mtimeSec = fileEntry.mtimeMs / 1000;
+                  fsp.utimes(fileEntry.fullPath, mtimeSec, mtimeSec).catch(() => {});
+                }
+              }
+            } catch (err) {
+              if (!session.aborted && !laneFinished) {
+                await failLane(err.message || '写入文件失败');
+              }
+            } finally {
+              inFlightBytes -= payloadLen;
+              inFlightWrites.delete(writeTask);
+              maybeResumeSocket();
+              if (!laneFinished && !pumping && canAcceptMoreWrites()) {
+                if (reader.length >= neededBytes) {
+                  setImmediate(() => pump());
+                } else if (socketClosed && session && session.status === 'transferring' && !session.aborted) {
+                  failLane('接收通道提前断开');
+                }
+              }
             }
-          }
+          })();
+
+          inFlightWrites.add(writeTask);
         }
       } catch (err) {
         await failLane(err.message || '写入文件失败');
       } finally {
         pumping = false;
         if (!laneFinished) {
-          if (!socket.destroyed && reader.length < RESUME_THRESHOLD && socket.isPaused()) {
-            socket.resume();
-          }
-          if (reader.length >= neededBytes) {
+          maybeResumeSocket();
+          if (canAcceptMoreWrites() && reader.length >= neededBytes) {
             setImmediate(() => pump());
-          } else if (socketClosed && session && session.status === 'transferring') {
+          } else if (
+            socketClosed &&
+            canAcceptMoreWrites() &&
+            reader.length < neededBytes &&
+            session &&
+            session.status === 'transferring' &&
+            !session.aborted
+          ) {
             failLane('接收通道提前断开');
           }
         }
@@ -1250,7 +1330,7 @@ class TransferEngine extends EventEmitter {
 
     socket.on('data', (chunk) => {
       reader.push(chunk);
-      if (reader.length >= PAUSE_THRESHOLD && !socket.isPaused()) {
+      if ((reader.length >= PAUSE_THRESHOLD || !canAcceptMoreWrites()) && !socket.isPaused()) {
         socket.pause();
       }
       pump();
@@ -1262,10 +1342,10 @@ class TransferEngine extends EventEmitter {
 
     socket.on('close', () => {
       socketClosed = true;
-      if (!laneFinished && !pumping) {
+      if (!laneFinished && !pumping && canAcceptMoreWrites()) {
         if (reader.length >= neededBytes) {
           pump();
-        } else if (session && session.status === 'transferring') {
+        } else if (session && session.status === 'transferring' && !session.aborted) {
           failLane('接收通道提前断开');
         }
       }
@@ -1327,7 +1407,7 @@ class TransferEngine extends EventEmitter {
 
     const transferId = crypto.randomBytes(8).toString('hex'); // exactly 16 ASCII chars
     const settings = this.getSettings();
-    const maxLanes = Math.max(1, Math.min(8, Number(settings.maxLanes) || DEFAULT_LANES));
+    const maxLanes = Math.max(1, Math.min(MAX_LANES, Number(settings.maxLanes) || DEFAULT_LANES));
 
     const session = {
       id: transferId,
@@ -1356,7 +1436,7 @@ class TransferEngine extends EventEmitter {
       lanes: maxLanes,
       controlSocket: null,
       dataSockets: new Set(),
-      readPool: new ReadFilePool(16),
+      readPool: new ReadFilePool(24),
       tracker: new SpeedTracker(),
       progressTimer: null,
       createdAt: Date.now(),
@@ -1413,8 +1493,10 @@ class TransferEngine extends EventEmitter {
     session.totalBytes = scanResult.totalBytes;
     session.title = this._buildTransferTitle(topNames, scanResult.totalFiles, scanResult.totalDirs);
 
-    // Build dynamic work-stealing queue:
-    // Large files (>= 4MB) split into 2MB chunks; small files (< 4MB) pipelined intact!
+    // Adaptive chunking for maximum parallelism across small, medium, and giant files:
+    // - < 2 MB   : whole file intact (zero slicing overhead, pipelined over warm lanes!)
+    // - 2..32 MB : 1 MB chunks (lights up all 8 parallel lanes even on a 6-10 MB file!)
+    // - >= 32 MB : 4 MB chunks (minimal syscall overhead, maxes out Wi-Fi 6E / 2.5GbE / NVMe!)
     const tasks = [];
     const fileRemainingBytes = new Float64Array(scanResult.items.length);
 
@@ -1425,8 +1507,19 @@ class TransferEngine extends EventEmitter {
         continue;
       }
       if (item.size >= LARGE_FILE_THRESHOLD) {
-        for (let offset = 0; offset < item.size; offset += CHUNK_SIZE) {
-          const length = Math.min(CHUNK_SIZE, item.size - offset);
+        for (let offset = 0; offset < item.size; offset += LARGE_CHUNK_SIZE) {
+          const length = Math.min(LARGE_CHUNK_SIZE, item.size - offset);
+          tasks.push({
+            fileIndex: item.index,
+            absPath: item.absPath,
+            offset,
+            length,
+            isLarge: true,
+          });
+        }
+      } else if (item.size >= MEDIUM_FILE_THRESHOLD) {
+        for (let offset = 0; offset < item.size; offset += MEDIUM_CHUNK_SIZE) {
+          const length = Math.min(MEDIUM_CHUNK_SIZE, item.size - offset);
           tasks.push({
             fileIndex: item.index,
             absPath: item.absPath,
@@ -1453,61 +1546,98 @@ class TransferEngine extends EventEmitter {
     session.status = 'waiting_accept';
     this._emitTransfer(session);
 
-    // 2. Open Control TCP channel:
-    //    First try direct TCP across advertised IPs; if blocked (e.g. Windows Firewall inbound block),
-    //    automatically trigger UDP Reverse-Connect so the peer dials back outbound!
+    // 2. Open Control TCP channel with Smart Route Cache:
+    //    If this peer recently required Reverse-Connect AND its TCP signal link is alive,
+    //    skip the 1.5s blocked direct timeout for 0ms instant startup!
     let controlSocket = null;
     let controlLeftover = null;
     let directError = null;
     let activeDirectIp = session.peer.ip;
 
-    const candidateIps = Array.from(
-      new Set([session.peer.ip, ...(session.peer.ips || [])].filter(Boolean))
-    );
+    const cachedRoute = this.peerRouteCache.get(session.peer.id);
+    const preferReverseNow =
+      cachedRoute &&
+      cachedRoute.mode === 'reverse' &&
+      cachedRoute.ip === session.peer.ip &&
+      cachedRoute.expiresAt > Date.now() &&
+      this.signalSockets.has(session.peer.id);
 
-    for (let i = 0; i < candidateIps.length; i++) {
-      const candidateIp = candidateIps[i];
-      if (session.aborted) return;
-      try {
-        controlSocket = await this._connectTcp(candidateIp, session.peer.port, i === 0 ? 1500 : 900);
-        activeDirectIp = candidateIp;
-        session.peer.ip = candidateIp;
-        break;
-      } catch (err) {
-        if (!directError) directError = err;
+    const tryDirectConnect = async () => {
+      const candidateIps = Array.from(
+        new Set([session.peer.ip, ...(session.peer.ips || [])].filter(Boolean))
+      );
+      for (let i = 0; i < candidateIps.length; i++) {
+        const candidateIp = candidateIps[i];
+        if (session.aborted) return false;
+        try {
+          controlSocket = await this._connectTcp(candidateIp, session.peer.port, i === 0 ? 1500 : 900);
+          activeDirectIp = candidateIp;
+          session.peer.ip = candidateIp;
+          this.peerRouteCache.set(session.peer.id, {
+            mode: 'direct',
+            ip: candidateIp,
+            expiresAt: Date.now() + 5 * 60 * 1000,
+          });
+          return true;
+        } catch (err) {
+          if (!directError) directError = err;
+        }
       }
-    }
+      return false;
+    };
 
-    const canReverse =
-      this.signalSockets.has(session.peer.id) || typeof this.requestReverseConnect === 'function';
+    const tryReverseConnect = async () => {
+      const canReverse =
+        this.signalSockets.has(session.peer.id) || typeof this.requestReverseConnect === 'function';
+      if (!canReverse || session.aborted) return false;
 
-    if (!controlSocket && !session.aborted && canReverse) {
+      const revResult = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.pendingReverseControl.delete(session.id);
+          reject(new Error('反向穿透超时'));
+        }, 7000);
+        this.pendingReverseControl.set(session.id, { resolve, reject, timer });
+
+        // Path 1 (1ms, 100% firewall-proof): trigger over already-open persistent TCP signal link
+        this._sendSignalReverseConnect(session.peer.id, session.id);
+
+        // Path 2 (belt-and-suspenders): also send UDP broadcast + multicast + unicast trigger
+        if (typeof this.requestReverseConnect === 'function') {
+          this.requestReverseConnect(session.peer, session.id);
+        }
+      });
+
+      controlSocket = revResult.socket;
+      controlLeftover = revResult.leftover;
+      session.reverseMode = true;
+      this.peerRouteCache.set(session.peer.id, {
+        mode: 'reverse',
+        ip: session.peer.ip,
+        expiresAt: Date.now() + 5 * 60 * 1000,
+      });
+      this._emitTransfer(session);
+      return true;
+    };
+
+    if (preferReverseNow) {
       try {
-        const revResult = await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => {
-            this.pendingReverseControl.delete(session.id);
-            reject(new Error('反向穿透超时'));
-          }, 7000);
-          this.pendingReverseControl.set(session.id, { resolve, reject, timer });
-
-          // Path 1 (1ms, 100% firewall-proof): trigger over already-open persistent TCP signal link
-          this._sendSignalReverseConnect(session.peer.id, session.id);
-
-          // Path 2 (belt-and-suspenders): also send UDP broadcast + multicast + unicast trigger
-          if (typeof this.requestReverseConnect === 'function') {
-            this.requestReverseConnect(session.peer, session.id);
-          }
-        });
-        controlSocket = revResult.socket;
-        controlLeftover = revResult.leftover;
-        session.reverseMode = true;
-        this._emitTransfer(session);
+        await tryReverseConnect();
       } catch {
-        if (session.aborted) return;
-        const hostHint = `${session.peer.ip}:${session.peer.port}`;
-        throw new Error(
-          `连接 ${hostHint} 超时（请确认两端均为 WarpDrop v1.2+，或在 Windows 设置中点击「一键放行防火墙」）`
-        );
+        this.peerRouteCache.delete(session.peer.id);
+        await tryDirectConnect();
+      }
+    } else {
+      const directOk = await tryDirectConnect();
+      if (!directOk && !session.aborted) {
+        try {
+          await tryReverseConnect();
+        } catch {
+          if (session.aborted) return;
+          const hostHint = `${session.peer.ip}:${session.peer.port}`;
+          throw new Error(
+            `连接 ${hostHint} 超时（请确认两端均为 WarpDrop v1.2+，或在 Windows 设置中点击「一键放行防火墙」）`
+          );
+        }
       }
     }
 
@@ -1691,40 +1821,66 @@ class TransferEngine extends EventEmitter {
       return;
     }
 
-    // 4. Parallel dynamic work-stealing workers across all TCP lanes!
+    // 4. Parallel dynamic work-stealing workers with DOUBLE-BUFFERED READ-AHEAD PREFETCH!
+    //    While chunk N flushes over TCP, chunk N+1 is simultaneously read from SSD into RAM.
     let nextTaskIdx = 0;
 
+    const claimAndPrefetch = () => {
+      if (session.aborted) return null;
+      const idx = nextTaskIdx++;
+      if (idx >= tasks.length) return null;
+      const task = tasks[idx];
+      const readPromise = task.isLarge
+        ? session.readPool.readChunk(task.absPath, task.offset, task.length)
+        : fsp.readFile(task.absPath);
+      return { task, readPromise };
+    };
+
     const runLaneWorker = async (sock) => {
-      while (!session.aborted) {
-        const idx = nextTaskIdx++;
-        if (idx >= tasks.length) break;
+      let current = claimAndPrefetch();
 
-        const task = tasks[idx];
+      while (current && !session.aborted) {
+        // Kick off reading the NEXT chunk in parallel before awaiting TCP drain!
+        const nextPrefetch = claimAndPrefetch();
         let payload;
-
-        if (task.isLarge) {
-          payload = await session.readPool.readChunk(task.absPath, task.offset, task.length);
-        } else {
-          // Small file: single syscall readFile (fast & immediately closes fd)
-          payload = await fsp.readFile(task.absPath);
+        try {
+          payload = await current.readPromise;
+        } catch (err) {
+          if (nextPrefetch) nextPrefetch.readPromise.catch(() => {});
+          throw err;
         }
 
-        if (session.aborted) return;
+        if (session.aborted) {
+          if (nextPrefetch) nextPrefetch.readPromise.catch(() => {});
+          return;
+        }
 
-        if (payload.length !== task.length) {
+        if (payload.length !== current.task.length) {
+          if (nextPrefetch) nextPrefetch.readPromise.catch(() => {});
           throw new Error('源文件在传输过程中发生大小变化，请重试');
         }
 
         const crc = fastCrc32(payload);
-        const hdr = buildChunkHeader(task.fileIndex, task.offset, payload.length, crc);
+        const hdr = buildChunkHeader(current.task.fileIndex, current.task.offset, payload.length, crc);
 
-        await writeSocketWithBackpressure(sock, hdr, payload);
+        try {
+          await writeSocketWithBackpressure(sock, hdr, payload);
+        } catch (err) {
+          if (nextPrefetch) nextPrefetch.readPromise.catch(() => {});
+          throw err;
+        }
 
         session.bytesDone += payload.length;
-        fileRemainingBytes[task.fileIndex] -= payload.length;
-        if (fileRemainingBytes[task.fileIndex] <= 0) {
+        fileRemainingBytes[current.task.fileIndex] -= payload.length;
+        if (fileRemainingBytes[current.task.fileIndex] <= 0) {
           session.filesDone++;
         }
+
+        current = nextPrefetch;
+      }
+
+      if (current) {
+        current.readPromise.catch(() => {});
       }
 
       if (!session.aborted) {
