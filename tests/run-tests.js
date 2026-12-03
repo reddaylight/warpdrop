@@ -12,6 +12,7 @@ const path = require('path');
 const { DiscoveryService } = require('../src/core/discovery');
 const { TransferEngine } = require('../src/core/transfer');
 const { sanitizeRelativePath, fastCrc32, formatBytes } = require('../src/core/utils');
+const textParser = require('../src/renderer/text-parser');
 
 function sha256File(filePath) {
   return new Promise((resolve, reject) => {
@@ -92,7 +93,7 @@ async function run() {
 
   try {
     // ===== 1. Path sanitization & CRC32 tests =====
-    console.log('\n[1/5] Testing path sanitization & CRC32...');
+    console.log('\n[1/9] Testing path sanitization & CRC32...');
     assert.throws(() => sanitizeRelativePath('../../etc/passwd'));
     assert.throws(() => sanitizeRelativePath('foo/../../bar'));
     assert.strictEqual(sanitizeRelativePath('设计稿/最终版/file:1*2?.txt'), '设计稿/最终版/file_1_2_.txt');
@@ -108,7 +109,7 @@ async function run() {
     console.log('  ✓ Path security & CRC32 passed');
 
     // ===== 2. Two-Node Discovery & Direct TCP Probe =====
-    console.log('\n[2/5] Testing cross-platform discovery & TCP direct probe...');
+    console.log('\n[2/9] Testing cross-platform discovery & TCP direct probe...');
     const saveA = path.join(tmpRoot, 'recv-mac');
     const saveB = path.join(tmpRoot, 'recv-win');
     await fsp.mkdir(saveA, { recursive: true });
@@ -148,7 +149,7 @@ async function run() {
     console.log(`  ✓ Direct TCP probe succeeded (${probed.latencyMs}ms): ${probed.name} @ 127.0.0.1:${probed.port}`);
 
     // ===== 3. Complex Folder Transfer (300 small files + empty dirs + 0B file + 6MB file + collision test) =====
-    console.log('\n[3/5] Testing nested folder transfer + small-file pipeline + duplicate naming...');
+    console.log('\n[3/9] Testing nested folder transfer + small-file pipeline + duplicate naming...');
     const srcFolder = path.join(tmpRoot, '项目素材_Project');
     await fsp.mkdir(path.join(srcFolder, 'subA', 'deep'), { recursive: true });
     await fsp.mkdir(path.join(srcFolder, 'empty-dir', 'nested-empty'), { recursive: true });
@@ -200,7 +201,7 @@ async function run() {
     console.log('  ✓ Duplicate folder auto-renamed cleanly to "项目素材_Project (1)"');
 
     // ===== 4. High-Speed 128 MB Multi-Lane Disk-to-Disk Benchmark =====
-    console.log('\n[4/5] Benchmarking 128 MB file across 6 parallel TCP lanes (disk -> TCP -> CRC32 -> disk)...');
+    console.log('\n[4/9] Benchmarking 128 MB file across 6 parallel TCP lanes (disk -> TCP -> CRC32 -> disk)...');
     const bigFile = path.join(tmpRoot, 'benchmark-128mb.bin');
     const chunk8 = crypto.randomBytes(8 * 1024 * 1024);
     const bigHash = crypto.createHash('sha256');
@@ -228,7 +229,7 @@ async function run() {
     console.log(`  ✓ 128 MB bit-exact transfer verified! Throughput: ${mbps} MB/s (${bigDone.elapsedMs}ms, 6 lanes)`);
 
     // ===== 5. Reject Flow Test =====
-    console.log('\n[5/7] Testing manual offer reject flow...');
+    console.log('\n[5/9] Testing manual offer reject flow...');
     nodeB.settings.autoAccept = false;
     const offerPromise = new Promise((resolve) => nodeB.engine.once('incoming-offer', resolve));
     const rejTx = await nodeA.engine.sendToPeer(probed, [path.join(srcFolder, 'empty.txt')]);
@@ -239,7 +240,7 @@ async function run() {
     console.log('  ✓ Manual reject flow verified cleanly');
 
     // ===== 6. True TCP ROLE_SIGNAL Reverse-Connect (ZERO UDP + Simulated Blocked Inbound Windows Firewall) =====
-    console.log('\n[6/7] Testing persistent TCP ROLE_SIGNAL reverse-connect (ZERO UDP, blocked inbound TCP)...');
+    console.log('\n[6/9] Testing persistent TCP ROLE_SIGNAL reverse-connect (ZERO UDP, blocked inbound TCP)...');
     nodeB.settings.autoAccept = true;
     const revFile = path.join(tmpRoot, 'reverse-32mb.bin');
     const revBuf = crypto.randomBytes(32 * 1024 * 1024 + 512);
@@ -287,7 +288,7 @@ async function run() {
     console.log(`  ✓ TCP ROLE_SIGNAL Reverse-Connect verified! Throughput: ${revMbps} MB/s (${revDone.elapsedMs}ms, 6 reverse lanes, ZERO UDP)`);
 
     // ===== 7. Mid-Transfer Receiver Cancel + Automatic Partial File & Folder Deletion =====
-    console.log('\n[7/7] Testing mid-transfer cancel & partial file/folder deletion on receiver...');
+    console.log('\n[7/9] Testing mid-transfer cancel & partial file/folder deletion on receiver...');
     nodeB.settings.autoAccept = true;
 
     // Use the already-generated 128 MB benchmark file so even fast CI runners are mid-transfer when cancelled
@@ -318,6 +319,122 @@ async function run() {
     assert.strictEqual(sendCancelled.status, 'cancelled', `Expected sender cancelled cleanly, got ${sendCancelled.status} (${sendCancelled.error})`);
     assert.strictEqual(fs.existsSync(cancelDestPath), false, 'Partially received file MUST be deleted after cancel!');
     console.log('  ✓ Mid-transfer receiver cancel stopped both sides cleanly & deleted partial file from disk!');
+
+    // ===== 8. Instant Text / Code Transfer (Direct + Firewall-Blocked TCP ROLE_SIGNAL Reverse-Connect) =====
+    console.log('\n[8/9] Testing instant text transfer (Direct & TCP ROLE_SIGNAL Reverse-Connect)...');
+    const sampleMd = [
+      '# WarpDrop v1.5 发布检查清单',
+      '',
+      '- [x] 支持跨电脑文本秒传',
+      '- [x] 支持 Markdown / SQL / JSON 解析与美化',
+      '',
+      '```sql',
+      'SELECT id, name FROM users WHERE status = 1 ORDER BY created_at DESC;',
+      '```',
+      '',
+      '```json',
+      '{"version":"1.5.0","crc32":true}',
+      '```',
+    ].join('\n');
+
+    const incomingDirectPromise = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Timeout waiting for direct incoming-text')), 5000);
+      nodeB.engine.once('incoming-text', (item) => {
+        clearTimeout(t);
+        resolve(item);
+      });
+    });
+
+    const sentDirectText = await nodeA.engine.sendTextToPeer(probed, sampleMd, { format: 'markdown' });
+    const receivedDirectText = await incomingDirectPromise;
+    assert.strictEqual(sentDirectText.status, 'completed', `Direct text send failed: ${sentDirectText.error}`);
+    assert.strictEqual(sentDirectText.kind, 'text');
+    assert.strictEqual(sentDirectText.verified, true);
+    assert.strictEqual(receivedDirectText.kind, 'text');
+    assert.strictEqual(receivedDirectText.status, 'completed');
+    assert.strictEqual(receivedDirectText.verified, true);
+    assert.strictEqual(receivedDirectText.text, sampleMd);
+    assert.strictEqual(receivedDirectText.textFormat, 'markdown');
+    console.log(`  ✓ Direct text transfer verified (${receivedDirectText.totalBytes} B, CRC32 OK)`);
+
+    // Now test text transfer across blocked inbound TCP via persistent ROLE_SIGNAL reverse-connect (ZERO UDP)
+    const sampleSql = "select u.id, u.email, count(o.id) as orders from users u left join orders o on o.user_id = u.id where u.note <> 'select from where' group by u.id order by orders desc limit 20;";
+    const origReq2 = nodeA.engine.requestReverseConnect;
+    nodeA.engine.requestReverseConnect = null;
+
+    const incomingRevPromise = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Timeout waiting for reverse-connect incoming-text')), 8000);
+      nodeB.engine.once('incoming-text', (item) => {
+        clearTimeout(t);
+        resolve(item);
+      });
+    });
+
+    const sentRevText = await nodeA.engine.sendTextToPeer(firewalledPeer, sampleSql, { format: 'sql' });
+    nodeA.engine.requestReverseConnect = origReq2;
+    const receivedRevText = await incomingRevPromise;
+
+    assert.strictEqual(sentRevText.status, 'completed', `Reverse text send failed: ${sentRevText.error}`);
+    assert.strictEqual(sentRevText.reverseMode, true, 'Firewalled text send must engage Reverse-Connect');
+    assert.strictEqual(sentRevText.verified, true);
+    assert.strictEqual(receivedRevText.text, sampleSql);
+    assert.strictEqual(receivedRevText.textFormat, 'sql');
+    assert.strictEqual(receivedRevText.reverseMode, true);
+    console.log('  ✓ Firewall-proof TCP ROLE_SIGNAL Reverse-Connect text transfer verified (ZERO UDP)');
+
+    // ===== 9. Format Auto-Detection, SQL/JSON Formatting, Markdown Rendering & XSS Safety =====
+    console.log('\n[9/9] Testing text format auto-detection, SQL/JSON beautifiers, Markdown renderer & XSS defense...');
+    assert.strictEqual(textParser.detectFormat(sampleMd), 'markdown');
+    assert.strictEqual(textParser.detectFormat(sampleSql), 'sql');
+    assert.strictEqual(textParser.detectFormat('{"name":"WarpDrop","lanes":8,"features":["md","sql"]}'), 'json');
+    assert.strictEqual(textParser.detectFormat('name: warpdrop\nversion: 1.5.0\nports:\n  tcp: 41235\n  udp: 41234'), 'yaml');
+    assert.strictEqual(textParser.detectFormat('#!/bin/bash\ncurl -fsSL https://example.com/install.sh | bash\n'), 'shell');
+    assert.strictEqual(textParser.detectFormat('https://github.com/reddaylight/warpdrop\nhttps://reddaylight.github.io'), 'url');
+    assert.strictEqual(textParser.detectFormat('async function transfer(a, b) {\n  const res = await fetch(a);\n  return res.json();\n}'), 'code');
+    assert.strictEqual(textParser.detectFormat('今天下午三点在会议室同步一下局域网快传的发布进度'), 'text');
+
+    // SQL formatter preserves string literal contents while formatting SQL clauses
+    const formattedSql = textParser.formatSql(sampleSql);
+    assert.ok(formattedSql.includes('SELECT'), 'SQL keywords should be uppercased');
+    assert.ok(formattedSql.includes('\nFROM '), 'FROM should start on a new line');
+    assert.ok(formattedSql.includes('\nLEFT JOIN '), 'LEFT JOIN should start on a new line');
+    assert.ok(formattedSql.includes("'select from where'"), 'SQL string literal must remain intact');
+
+    // JSON formatter pretty-prints cleanly
+    const formattedJson = textParser.formatJson('{"a":1,"b":[2,3]}');
+    assert.strictEqual(formattedJson, '{\n  "a": 1,\n  "b": [\n    2,\n    3\n  ]\n}');
+
+    // Markdown rendering + strict XSS sanitization
+    const xssMd = [
+      '# 标题 <script>alert(1)</script>',
+      '',
+      '<img src=x onerror="alert(2)">',
+      '',
+      '[恶意链接](javascript:alert(3)) 和 [合法链接](https://github.com/reddaylight/warpdrop)',
+      '',
+      '| 字段 | 说明 |',
+      '| --- | --- |',
+      '| `id` | 主键 |',
+      '',
+      '- [x] 已完成任务',
+      '- [ ] 待办任务',
+      '',
+      '```sql',
+      'SELECT * FROM orders WHERE total > 100;',
+      '```',
+    ].join('\n');
+
+    const mdPreview = textParser.renderPreview(xssMd, 'markdown');
+    assert.strictEqual(mdPreview.format, 'markdown');
+    assert.ok(mdPreview.html.includes('<h1>'), 'Heading should render');
+    assert.ok(mdPreview.html.includes('<table>') && mdPreview.html.includes('<td>'), 'Table should render');
+    assert.ok(mdPreview.html.includes('md-task checked'), 'Task list should render');
+    assert.ok(mdPreview.html.includes('tok-keyword'), 'Nested SQL code block should be syntax highlighted');
+    assert.ok(mdPreview.html.includes('data-external-url="https://github.com/reddaylight/warpdrop"'), 'HTTPS link should be preserved');
+    assert.ok(!mdPreview.html.includes('<script>'), 'Raw <script> tag MUST be escaped');
+    assert.ok(!mdPreview.html.includes('<img '), 'Raw <img> tag MUST be escaped');
+    assert.ok(!/javascript:/i.test(mdPreview.html), 'javascript: URI MUST be blocked');
+    console.log('  ✓ Format auto-detection, SQL/JSON beautifiers, Markdown rendering & XSS defense verified');
 
     console.log('\nALL TESTS PASSED!');
   } finally {

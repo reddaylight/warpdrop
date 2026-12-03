@@ -266,6 +266,22 @@ async function initCoreServices() {
       );
     }
   });
+
+  transferEngine.on('incoming-text', (item) => {
+    const settings = store.getAll();
+    if (settings.autoCopyText && typeof item.text === 'string') {
+      clipboard.writeText(item.text);
+    }
+    sendToRenderer('transfer:incoming-text', item);
+    if (!mainWindow || !mainWindow.isVisible() || !mainWindow.isFocused()) {
+      const extra = settings.autoCopyText ? '（已自动复制到剪贴板）' : '，点击查看或复制';
+      showSystemNotification(
+        `收到来自 ${item.peer.name} 的文本`,
+        `${item.title}${extra}`,
+        () => showMainWindow()
+      );
+    }
+  });
 }
 
 function registerIpcHandlers() {
@@ -326,6 +342,12 @@ function registerIpcHandlers() {
     const peer = discovery.getPeers().find((p) => p.id === peerId);
     if (!peer) throw new Error('目标设备已离线，请刷新探测');
     return await transferEngine.sendToPeer(peer, paths);
+  });
+
+  ipcMain.handle('transfer:send-text', async (_event, { peerId, text, format, title }) => {
+    const peer = discovery.getPeers().find((p) => p.id === peerId);
+    if (!peer) throw new Error('目标设备已离线，请刷新探测');
+    return await transferEngine.sendTextToPeer(peer, text, { format, title });
   });
 
   ipcMain.handle('transfer:accept', async (_event, { transferId, trustSender }) => {
@@ -404,6 +426,32 @@ function registerIpcHandlers() {
 
   ipcMain.handle('clipboard:write', (_event, text) => {
     clipboard.writeText(String(text || ''));
+    return true;
+  });
+
+  ipcMain.handle('clipboard:read', () => {
+    return clipboard.readText() || '';
+  });
+
+  ipcMain.handle('shell:save-text-file', async (_event, { text, defaultName }) => {
+    const saveDir = store.getAll().saveDir;
+    fs.mkdirSync(saveDir, { recursive: true });
+    const safeName = String(defaultName || 'snippet.txt').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: '将文本保存为文件',
+      defaultPath: path.join(saveDir, safeName),
+    });
+    if (res.canceled || !res.filePath) {
+      return { saved: false };
+    }
+    await fs.promises.writeFile(res.filePath, String(text ?? ''), 'utf8');
+    return { saved: true, filePath: res.filePath };
+  });
+
+  ipcMain.handle('shell:open-external', async (_event, rawUrl) => {
+    const url = String(rawUrl || '').trim();
+    if (!/^https?:\/\/[^\s<>"]+$/i.test(url)) return false;
+    await shell.openExternal(url);
     return true;
   });
 

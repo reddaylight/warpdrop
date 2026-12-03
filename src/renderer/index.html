@@ -111,7 +111,30 @@
         <!-- Incoming Pending Offers -->
         <div class="offers-stack" id="offersStack"></div>
 
-        <!-- Hero Drop Zone -->
+        <!-- Mode Switcher: Files vs Text/Code -->
+        <div class="mode-bar">
+          <div class="mode-tabs" role="tablist">
+            <button class="mode-tab active" id="tabModeFiles" role="tab" aria-selected="true">
+              <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+              </svg>
+              <span>传文件 / 文件夹</span>
+            </button>
+            <button class="mode-tab" id="tabModeText" role="tab" aria-selected="false">
+              <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="16 18 22 12 16 6" />
+                <polyline points="8 6 2 12 8 18" />
+              </svg>
+              <span>传文本 / 代码</span>
+              <span class="mode-pill">MD · SQL · JSON</span>
+            </button>
+          </div>
+          <button class="btn-quick-clip" id="btnQuickClipSend" title="直接读取系统剪贴板并发送给当前选中的设备">
+            <span>⚡ 剪贴板秒发</span>
+          </button>
+        </div>
+
+        <!-- Hero Drop Zone (Files Mode) -->
         <div class="dropzone" id="dropzone">
           <div class="dropzone-glow"></div>
           <div class="dropzone-inner">
@@ -141,12 +164,57 @@
               </button>
             </div>
             <div class="engine-specs" id="engineSpecs">
-              <span>6 通道并行 TCP</span>
+              <span>8 通道并行 TCP</span>
               <span>·</span>
               <span>小文件零握手流水线</span>
               <span>·</span>
               <span>CRC32 实时校验</span>
             </div>
+          </div>
+        </div>
+
+        <!-- Text / Code Composer Panel (Text Mode) -->
+        <div class="text-composer" id="textComposer" hidden>
+          <div class="composer-header">
+            <div class="composer-target" id="composerTarget">等待发现同一 Wi-Fi 下的设备</div>
+            <div class="composer-controls">
+              <span class="fmt-badge" id="detectedFormatBadge">自动识别</span>
+              <select class="fmt-select" id="textFormatSelect" title="选择或自动识别文本格式">
+                <option value="auto">自动识别格式</option>
+                <option value="markdown">Markdown (.md)</option>
+                <option value="sql">SQL (.sql)</option>
+                <option value="json">JSON (.json)</option>
+                <option value="yaml">YAML (.yml)</option>
+                <option value="shell">Shell 命令 (.sh)</option>
+                <option value="code">代码片段</option>
+                <option value="text">纯文本 (.txt)</option>
+              </select>
+              <div class="seg-toggle">
+                <button class="seg-btn active" id="btnComposerEdit" type="button">编辑</button>
+                <button class="seg-btn" id="btnComposerPreview" type="button">实时预览</button>
+              </div>
+            </div>
+          </div>
+
+          <textarea
+            id="textInput"
+            class="composer-textarea"
+            spellcheck="false"
+            placeholder="粘贴或输入文本、Markdown 文档、SQL 查询语句、JSON 报文、终端命令或链接…&#10;&#10;快捷键：Cmd/Ctrl + Enter 立即发送给选中设备"
+          ></textarea>
+          <div class="composer-preview" id="textLivePreview" hidden></div>
+
+          <div class="composer-footer">
+            <div class="composer-left-actions">
+              <span class="composer-counter" id="textCounter">0 字符 · 0 行</span>
+              <button class="btn-ghost-sm" id="btnPasteClip" type="button">粘贴剪贴板</button>
+              <button class="btn-ghost-sm" id="btnFormatText" type="button" title="格式化 SQL 或 JSON">✨ 美化</button>
+              <button class="text-btn" id="btnClearText" type="button">清空</button>
+            </div>
+            <button class="btn-primary" id="btnSendText" type="button">
+              <span>发送文本</span>
+              <span class="kbd-hint" id="sendShortcutHint">⌘↵</span>
+            </button>
           </div>
         </div>
 
@@ -245,6 +313,17 @@
 
         <div class="toggle-row">
           <div>
+            <strong>收到文本自动写入剪贴板</strong>
+            <span>开启后，收到另一台电脑发来的文本/代码会自动复制进本机剪贴板，直接粘贴即可</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="settingAutoCopyText" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div>
             <strong>关闭窗口时常驻系统托盘</strong>
             <span>保持后台运行，确保其他设备随时能探测到本机</span>
           </div>
@@ -303,9 +382,48 @@
     </div>
   </div>
 
+  <!-- Modal: Fullscreen Text / Markdown / SQL Reader -->
+  <div class="modal-backdrop" id="textViewerModal" hidden>
+    <div class="modal modal-viewer">
+      <div class="modal-header">
+        <div class="viewer-header-left">
+          <span class="fmt-badge" id="viewerFormatBadge">Text</span>
+          <h3 id="viewerTitle">文本详情</h3>
+          <span class="viewer-meta" id="viewerMeta"></span>
+        </div>
+        <button class="modal-close" data-close="textViewerModal">✕</button>
+      </div>
+      <div class="viewer-toolbar">
+        <div class="viewer-toolbar-left">
+          <div class="seg-toggle">
+            <button class="seg-btn active" id="btnViewerRendered" type="button">解析视图</button>
+            <button class="seg-btn" id="btnViewerRaw" type="button">原始文本</button>
+          </div>
+          <select class="fmt-select" id="viewerFormatSelect" title="切换解析格式">
+            <option value="auto">自动识别</option>
+            <option value="markdown">Markdown (.md)</option>
+            <option value="sql">SQL (.sql)</option>
+            <option value="json">JSON (.json)</option>
+            <option value="yaml">YAML (.yml)</option>
+            <option value="shell">Shell (.sh)</option>
+            <option value="code">代码片段</option>
+            <option value="text">纯文本 (.txt)</option>
+          </select>
+        </div>
+        <div class="viewer-toolbar-right">
+          <button class="btn-ghost-sm" id="btnViewerFormat" type="button">✨ 美化</button>
+          <button class="btn-ghost-sm" id="btnViewerSave" type="button">存为文件</button>
+          <button class="btn-primary btn-sm-h" id="btnViewerCopy" type="button">一键复制</button>
+        </div>
+      </div>
+      <div class="viewer-body" id="viewerBody"></div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
+  <script src="./text-parser.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

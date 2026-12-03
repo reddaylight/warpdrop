@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('warpdrop', {
   },
 
   sendPaths: (peerId, paths) => ipcRenderer.invoke('transfer:send', { peerId, paths }),
+  sendText: (peerId, text, format = 'auto', title = '') =>
+    ipcRenderer.invoke('transfer:send-text', { peerId, text, format, title }),
   acceptTransfer: (transferId, trustSender = false) =>
     ipcRenderer.invoke('transfer:accept', { transferId, trustSender }),
   rejectTransfer: (transferId) => ipcRenderer.invoke('transfer:reject', { transferId }),
@@ -40,6 +42,10 @@ contextBridge.exposeInMainWorld('warpdrop', {
   updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),
   clearTrustedDevices: () => ipcRenderer.invoke('settings:clear-trusted'),
   copyText: (text) => ipcRenderer.invoke('clipboard:write', text),
+  readClipboardText: () => ipcRenderer.invoke('clipboard:read'),
+  saveTextAsFile: (text, defaultName) =>
+    ipcRenderer.invoke('shell:save-text-file', { text, defaultName }),
+  openExternalUrl: (url) => ipcRenderer.invoke('shell:open-external', url),
   checkReadiness: () => ipcRenderer.invoke('system:check-readiness'),
   openMacLocalNetworkSettings: () => ipcRenderer.invoke('system:open-macos-local-network'),
   allowWindowsFirewall: () => ipcRenderer.invoke('system:allow-windows-firewall'),
@@ -48,6 +54,7 @@ contextBridge.exposeInMainWorld('warpdrop', {
   onTransferUpdate: (cb) => subscribe('transfer:update', cb),
   onTransfersCleared: (cb) => subscribe('transfer:cleared', cb),
   onIncomingOffer: (cb) => subscribe('transfer:incoming-offer', cb),
+  onIncomingText: (cb) => subscribe('transfer:incoming-text', cb),
   onScanProgress: (cb) => subscribe('discovery:scan-progress', cb),
   onSettingsChanged: (cb) => subscribe('settings:changed', cb),
 });

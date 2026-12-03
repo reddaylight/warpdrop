@@ -19,6 +19,7 @@ class SettingsStore {
       saveDir: path.join(downloadsDir, 'WarpDrop'),
       maxLanes: 8,
       autoAccept: false,
+      autoCopyText: false,
       trustedDeviceIds: [],
       minimizeToTray: true,
       dismissedSetupTip: false,
@@ -75,6 +76,9 @@ class SettingsStore {
     }
     if (typeof patch.autoAccept === 'boolean') {
       this.data.autoAccept = patch.autoAccept;
+    }
+    if (typeof patch.autoCopyText === 'boolean') {
+      this.data.autoCopyText = patch.autoCopyText;
     }
     if (typeof patch.minimizeToTray === 'boolean') {
       this.data.minimizeToTray = patch.minimizeToTray;

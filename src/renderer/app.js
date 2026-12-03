@@ -1,6 +1,7 @@
 'use strict';
 
 const api = window.warpdrop;
+const textParser = window.WarpTextParser;
 
 const state = {
   local: null,
@@ -8,6 +9,12 @@ const state = {
   peers: [],
   selectedPeerId: null,
   transfers: new Map(),
+  activeMode: 'files', // 'files' | 'text'
+  composerPreview: false,
+  cardViewMode: new Map(), // transferId -> 'rendered' | 'raw'
+  cardFormatOverride: new Map(), // transferId -> format string
+  viewerTransferId: null,
+  viewerMode: 'rendered', // 'rendered' | 'raw'
 };
 
 // Apply OS class for native titlebar spacing
@@ -36,12 +43,29 @@ const el = {
   btnOpenSaveDir: document.getElementById('btnOpenSaveDir'),
   saveDirLabel: document.getElementById('saveDirLabel'),
   offersStack: document.getElementById('offersStack'),
+  tabModeFiles: document.getElementById('tabModeFiles'),
+  tabModeText: document.getElementById('tabModeText'),
+  btnQuickClipSend: document.getElementById('btnQuickClipSend'),
   dropzone: document.getElementById('dropzone'),
   dropzoneTitle: document.getElementById('dropzoneTitle'),
   dropzoneSubtitle: document.getElementById('dropzoneSubtitle'),
   btnSendFiles: document.getElementById('btnSendFiles'),
   btnSendFolders: document.getElementById('btnSendFolders'),
   engineSpecs: document.getElementById('engineSpecs'),
+  textComposer: document.getElementById('textComposer'),
+  composerTarget: document.getElementById('composerTarget'),
+  detectedFormatBadge: document.getElementById('detectedFormatBadge'),
+  textFormatSelect: document.getElementById('textFormatSelect'),
+  btnComposerEdit: document.getElementById('btnComposerEdit'),
+  btnComposerPreview: document.getElementById('btnComposerPreview'),
+  textInput: document.getElementById('textInput'),
+  textLivePreview: document.getElementById('textLivePreview'),
+  textCounter: document.getElementById('textCounter'),
+  btnPasteClip: document.getElementById('btnPasteClip'),
+  btnFormatText: document.getElementById('btnFormatText'),
+  btnClearText: document.getElementById('btnClearText'),
+  btnSendText: document.getElementById('btnSendText'),
+  sendShortcutHint: document.getElementById('sendShortcutHint'),
   btnClearFinished: document.getElementById('btnClearFinished'),
   transferList: document.getElementById('transferList'),
   connectModal: document.getElementById('connectModal'),
@@ -59,12 +83,24 @@ const el = {
   settingLanes: document.getElementById('settingLanes'),
   lanesValue: document.getElementById('lanesValue'),
   settingAutoAccept: document.getElementById('settingAutoAccept'),
+  settingAutoCopyText: document.getElementById('settingAutoCopyText'),
   settingMinimizeTray: document.getElementById('settingMinimizeTray'),
   trustedCountLabel: document.getElementById('trustedCountLabel'),
   btnClearTrusted: document.getElementById('btnClearTrusted'),
   winFirewallRow: document.getElementById('winFirewallRow'),
   btnAllowFirewall: document.getElementById('btnAllowFirewall'),
   btnSaveSettings: document.getElementById('btnSaveSettings'),
+  textViewerModal: document.getElementById('textViewerModal'),
+  viewerFormatBadge: document.getElementById('viewerFormatBadge'),
+  viewerTitle: document.getElementById('viewerTitle'),
+  viewerMeta: document.getElementById('viewerMeta'),
+  btnViewerRendered: document.getElementById('btnViewerRendered'),
+  btnViewerRaw: document.getElementById('btnViewerRaw'),
+  viewerFormatSelect: document.getElementById('viewerFormatSelect'),
+  btnViewerFormat: document.getElementById('btnViewerFormat'),
+  btnViewerSave: document.getElementById('btnViewerSave'),
+  btnViewerCopy: document.getElementById('btnViewerCopy'),
+  viewerBody: document.getElementById('viewerBody'),
   toastContainer: document.getElementById('toastContainer'),
 };
 
@@ -282,13 +318,21 @@ function renderDropzoneState() {
   el.dropzone.classList.toggle('ready', ready);
   el.btnSendFiles.disabled = !ready;
   el.btnSendFolders.disabled = !ready;
+  if (el.btnQuickClipSend) el.btnQuickClipSend.disabled = !ready;
+  if (el.btnSendText) el.btnSendText.disabled = !ready || !el.textInput?.value.trim();
 
   if (peer) {
     el.dropzoneTitle.innerHTML = `拖拽文件或文件夹，极速发送给 <span class="target-highlight">${escapeHtml(peer.name)}</span>`;
     el.dropzoneSubtitle.textContent = `目标地址 ${peer.ip}:${peer.port} · 完整保留目录结构，大文件自动多通道并行分片`;
+    if (el.composerTarget) {
+      el.composerTarget.innerHTML = `发送文本给 <span class="target-highlight">${escapeHtml(peer.name)}</span> (${escapeHtml(peer.ip)})`;
+    }
   } else {
     el.dropzoneTitle.textContent = '等待发现同一 Wi-Fi 下的设备';
     el.dropzoneSubtitle.textContent = '在另一台 Mac / Windows 上启动 WarpDrop 后将自动出现，也可点击右上角「连接 IP」直连';
+    if (el.composerTarget) {
+      el.composerTarget.textContent = '等待发现同一 Wi-Fi 下的设备';
+    }
   }
 }
 
@@ -346,6 +390,76 @@ function buildTransferStats(t, pct) {
   return { statsLeft, statsRight };
 }
 
+function getEffectiveTextFormat(t) {
+  const override = state.cardFormatOverride.get(t.id);
+  const hint = override || t.textFormat || 'auto';
+  return hint === 'auto' ? textParser.detectFormat(t.text || '') : hint;
+}
+
+function buildTextCardHtml(t) {
+  const isSend = t.direction === 'send';
+  const peerPrefix = isSend ? '发送给' : '接收自';
+  const mode = state.cardViewMode.get(t.id) || 'rendered';
+  const fmt = getEffectiveTextFormat(t);
+  const preview = textParser.renderPreview(t.text || '', fmt);
+  const lineCount = String(t.text || '').split(/\r?\n/).length;
+  const charCount = String(t.text || '').length;
+
+  let rightHtml = '';
+  if (t.status === 'transferring') {
+    rightHtml = `<span class="status-pill waiting">发送中...</span>`;
+  } else if (t.status === 'error') {
+    rightHtml = `<span class="status-pill error">发送失败</span>`;
+  } else {
+    const fmtBtn = preview.meta.canFormat
+      ? `<button class="btn-ghost-sm" data-text-format="${escapeHtml(t.id)}" title="格式化 ${escapeHtml(preview.meta.label)}">美化</button>`
+      : '';
+    rightHtml = `
+      <button class="btn-ghost-sm" data-text-toggle="${escapeHtml(t.id)}">${mode === 'rendered' ? '源码' : '解析'}</button>
+      ${fmtBtn}
+      <button class="btn-ghost-sm" data-text-save="${escapeHtml(t.id)}">存为文件</button>
+      <button class="btn-ghost-sm" data-text-expand="${escapeHtml(t.id)}">展开</button>
+      <button class="btn-trust" data-text-copy="${escapeHtml(t.id)}">复制</button>
+    `;
+  }
+
+  const bodyHtml =
+    mode === 'raw'
+      ? `<pre class="code-block"><code>${escapeHtml(t.text || '')}</code></pre>`
+      : preview.html;
+
+  const revTag = t.reverseMode ? ' · 反向穿透' : '';
+  const statsLeft = `${charCount} 字符 · ${lineCount} 行 · ${formatBytes(t.totalBytes)}`;
+  const statsRight =
+    t.status === 'completed'
+      ? `${isSend ? '已秒达' : '已接收'} · CRC32✓${revTag}`
+      : t.status === 'transferring'
+      ? '正在发送...'
+      : '';
+
+  return `
+    <div class="transfer-top">
+      <div class="transfer-left">
+        <div class="dir-badge ${isSend ? 'text-send' : 'text-receive'}">文</div>
+        <div class="transfer-title-wrap">
+          <div class="text-card-title-row">
+            <span class="fmt-badge fmt-${escapeHtml(preview.meta.badge)}">${escapeHtml(preview.meta.label)}</span>
+            <div class="transfer-title" title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</div>
+          </div>
+          <div class="transfer-peer">${peerPrefix} ${escapeHtml(t.peer?.name || '未知设备')} (${escapeHtml(t.peer?.ip || '')})</div>
+        </div>
+      </div>
+      <div class="transfer-right">${rightHtml}</div>
+    </div>
+    <div class="text-card-body">${bodyHtml}</div>
+    <div class="transfer-stats">
+      <span class="stats-left">${escapeHtml(statsLeft)}</span>
+      <span class="stats-right">${escapeHtml(statsRight)}</span>
+    </div>
+    <div class="transfer-error-text" ${t.error ? '' : 'hidden'}>${t.error ? `原因：${escapeHtml(t.error)}` : ''}</div>
+  `;
+}
+
 function renderTransfers() {
   const list = Array.from(state.transfers.values()).sort((a, b) => b.createdAt - a.createdAt);
 
@@ -358,7 +472,7 @@ function renderTransfers() {
   el.btnClearFinished.style.display = hasFinished ? 'inline-block' : 'none';
 
   if (visible.length === 0) {
-    el.transferList.innerHTML = `<div class="empty-transfers">暂无传输记录 — 拖入任意文件或文件夹即可体验局域网满速直传</div>`;
+    el.transferList.innerHTML = `<div class="empty-transfers">暂无传输记录 — 拖入文件/文件夹或切换到「传文本 / 代码」即可秒传</div>`;
     return;
   }
 
@@ -382,6 +496,30 @@ function renderTransfers() {
   visible.forEach((t, idx) => {
     const isSend = t.direction === 'send';
     const isActive = t.status === 'transferring' || t.status === 'scanning' || t.status === 'waiting_accept';
+
+    // Handle Text/Code snippet cards cleanly
+    if (t.kind === 'text') {
+      const renderSig = `${t.status}:${state.cardViewMode.get(t.id) || 'rendered'}:${getEffectiveTextFormat(t)}:${(t.text || '').length}:${t.error || ''}`;
+      let card = existingCards.get(t.id);
+      if (!card) {
+        card = document.createElement('div');
+        card.dataset.transferId = t.id;
+        card.dataset.kind = 'text';
+        card.dataset.renderSig = renderSig;
+        card.className = `transfer-card text-transfer-card${isActive ? ' active' : ''}`;
+        card.innerHTML = buildTextCardHtml(t);
+      } else if (card.dataset.renderSig !== renderSig) {
+        card.dataset.renderSig = renderSig;
+        card.className = `transfer-card text-transfer-card${isActive ? ' active' : ''}`;
+        card.innerHTML = buildTextCardHtml(t);
+      }
+      const currentAtIdx = el.transferList.children[idx];
+      if (currentAtIdx !== card) {
+        el.transferList.insertBefore(card, currentAtIdx || null);
+      }
+      return;
+    }
+
     const pct = Math.round((t.progress || 0) * 100);
     const barClass = t.status === 'completed' ? 'completed' : isSend ? 'send' : 'receive';
     const { statsLeft, statsRight } = buildTransferStats(t, pct);
@@ -570,6 +708,12 @@ el.btnOpenSaveDir.addEventListener('click', () => {
 
 // Transfer actions via event delegation
 el.transferList.addEventListener('click', async (e) => {
+  const extLink = e.target.closest('[data-external-url]');
+  if (extLink) {
+    e.preventDefault();
+    api.openExternalUrl(extLink.dataset.externalUrl);
+    return;
+  }
   const cancelBtn = e.target.closest('[data-cancel]');
   if (cancelBtn && !cancelBtn.disabled) {
     cancelBtn.disabled = true;
@@ -580,6 +724,327 @@ el.transferList.addEventListener('click', async (e) => {
   const revealBtn = e.target.closest('[data-reveal]');
   if (revealBtn) {
     await api.revealInFolder(revealBtn.dataset.reveal);
+    return;
+  }
+  const copyBtn = e.target.closest('[data-text-copy]');
+  if (copyBtn) {
+    const t = state.transfers.get(copyBtn.dataset.textCopy);
+    if (t?.text) {
+      await api.copyText(t.text);
+      showToast('已复制文本内容到剪贴板');
+    }
+    return;
+  }
+  const toggleBtn = e.target.closest('[data-text-toggle]');
+  if (toggleBtn) {
+    const id = toggleBtn.dataset.textToggle;
+    const cur = state.cardViewMode.get(id) || 'rendered';
+    state.cardViewMode.set(id, cur === 'rendered' ? 'raw' : 'rendered');
+    renderTransfers();
+    return;
+  }
+  const fmtBtn = e.target.closest('[data-text-format]');
+  if (fmtBtn) {
+    const t = state.transfers.get(fmtBtn.dataset.textFormat);
+    if (t?.text) {
+      try {
+        const res = textParser.formatText(t.text, getEffectiveTextFormat(t));
+        if (res.ok) {
+          t.text = res.text;
+          renderTransfers();
+          showToast(`已完成 ${res.format.toUpperCase()} 美化`);
+        } else {
+          showToast(res.reason || '当前格式不支持美化', true);
+        }
+      } catch (err) {
+        showToast(`美化失败：${err.message}`, true);
+      }
+    }
+    return;
+  }
+  const saveBtn = e.target.closest('[data-text-save]');
+  if (saveBtn) {
+    const t = state.transfers.get(saveBtn.dataset.textSave);
+    if (t?.text) {
+      await saveTransferTextToFile(t);
+    }
+    return;
+  }
+  const expandBtn = e.target.closest('[data-text-expand]');
+  if (expandBtn) {
+    openTextViewer(expandBtn.dataset.textExpand);
+  }
+});
+
+// ==================== Text / Code Composer & Fullscreen Reader ====================
+
+if (el.sendShortcutHint) {
+  el.sendShortcutHint.textContent = api.platform === 'darwin' ? '⌘↵' : 'Ctrl↵';
+}
+
+function setActiveMode(mode) {
+  state.activeMode = mode === 'text' ? 'text' : 'files';
+  const isText = state.activeMode === 'text';
+  el.tabModeFiles?.classList.toggle('active', !isText);
+  el.tabModeText?.classList.toggle('active', isText);
+  el.tabModeFiles?.setAttribute('aria-selected', String(!isText));
+  el.tabModeText?.setAttribute('aria-selected', String(isText));
+  el.dropzone.hidden = isText;
+  el.textComposer.hidden = !isText;
+  if (isText) {
+    updateComposerStatus();
+    if (!state.composerPreview) setTimeout(() => el.textInput?.focus(), 30);
+  }
+}
+
+function updateComposerStatus() {
+  const raw = el.textInput?.value || '';
+  const selectedFmt = el.textFormatSelect?.value || 'auto';
+  const effectiveFmt = selectedFmt === 'auto' ? textParser.detectFormat(raw) : selectedFmt;
+  const meta = textParser.FORMAT_META[effectiveFmt] || textParser.FORMAT_META.text;
+
+  if (el.detectedFormatBadge) {
+    el.detectedFormatBadge.className = `fmt-badge fmt-${meta.badge}`;
+    el.detectedFormatBadge.textContent = raw.trim()
+      ? (selectedFmt === 'auto' ? `已识别: ${meta.label}` : meta.label)
+      : '自动识别';
+  }
+
+  const lines = raw ? raw.split(/\r?\n/).length : 0;
+  if (el.textCounter) {
+    el.textCounter.textContent = `${raw.length} 字符 · ${lines} 行`;
+  }
+  if (el.btnFormatText) {
+    el.btnFormatText.disabled = !raw.trim() || !meta.canFormat;
+  }
+  if (el.btnSendText) {
+    el.btnSendText.disabled = !state.selectedPeerId || !raw.trim();
+  }
+  if (state.composerPreview && el.textLivePreview) {
+    el.textLivePreview.innerHTML = raw.trim()
+      ? textParser.renderPreview(raw, selectedFmt).html
+      : `<div class="empty-transfers">暂无内容可预览</div>`;
+  }
+}
+
+function setComposerPreview(previewOn) {
+  state.composerPreview = Boolean(previewOn);
+  el.btnComposerEdit?.classList.toggle('active', !state.composerPreview);
+  el.btnComposerPreview?.classList.toggle('active', state.composerPreview);
+  el.textInput.hidden = state.composerPreview;
+  el.textLivePreview.hidden = !state.composerPreview;
+  updateComposerStatus();
+}
+
+async function sendCurrentText() {
+  const raw = el.textInput?.value || '';
+  if (!raw.trim()) {
+    showToast('请先输入或粘贴要发送的文本内容', true);
+    return;
+  }
+  if (!state.selectedPeerId) {
+    showToast('当前尚未发现可发送的目标设备', true);
+    return;
+  }
+  const format = el.textFormatSelect?.value || 'auto';
+  el.btnSendText.disabled = true;
+  try {
+    const res = await api.sendText(state.selectedPeerId, raw, format);
+    if (res) {
+      state.transfers.set(res.id, res);
+      renderTransfers();
+      el.textInput.value = '';
+      setComposerPreview(false);
+      showToast('文本已秒传至对方设备');
+    }
+  } catch (err) {
+    showToast(err.message || '发送文本失败', true);
+  } finally {
+    updateComposerStatus();
+  }
+}
+
+async function saveTransferTextToFile(t) {
+  const fmt = getEffectiveTextFormat(t);
+  const meta = textParser.FORMAT_META[fmt] || textParser.FORMAT_META.text;
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const defaultName = `warpdrop_${stamp}${meta.ext}`;
+  const res = await api.saveTextAsFile(t.text || '', defaultName);
+  if (res?.saved) {
+    showToast(`已保存文件：${res.filePath}`);
+  }
+}
+
+function renderTextViewer() {
+  const t = state.transfers.get(state.viewerTransferId);
+  if (!t) return;
+  const fmt = getEffectiveTextFormat(t);
+  const preview = textParser.renderPreview(t.text || '', fmt);
+  const lines = String(t.text || '').split(/\r?\n/).length;
+
+  el.viewerFormatBadge.className = `fmt-badge fmt-${preview.meta.badge}`;
+  el.viewerFormatBadge.textContent = preview.meta.label;
+  el.viewerTitle.textContent = t.title || '文本详情';
+  el.viewerMeta.textContent = `${String(t.text || '').length} 字符 · ${lines} 行 · ${t.peer?.name || ''}`;
+  el.viewerFormatSelect.value = state.cardFormatOverride.get(t.id) || t.textFormat || 'auto';
+  el.btnViewerFormat.disabled = !preview.meta.canFormat;
+  el.btnViewerRendered.classList.toggle('active', state.viewerMode === 'rendered');
+  el.btnViewerRaw.classList.toggle('active', state.viewerMode === 'raw');
+
+  el.viewerBody.innerHTML =
+    state.viewerMode === 'raw'
+      ? `<pre class="code-block"><code>${escapeHtml(t.text || '')}</code></pre>`
+      : preview.html;
+}
+
+function openTextViewer(transferId) {
+  const t = state.transfers.get(transferId);
+  if (!t || t.kind !== 'text') return;
+  state.viewerTransferId = transferId;
+  state.viewerMode = state.cardViewMode.get(transferId) || 'rendered';
+  renderTextViewer();
+  openModal(el.textViewerModal);
+}
+
+el.tabModeFiles?.addEventListener('click', () => setActiveMode('files'));
+el.tabModeText?.addEventListener('click', () => setActiveMode('text'));
+
+el.btnQuickClipSend?.addEventListener('click', async () => {
+  if (!state.selectedPeerId) {
+    showToast('请先选择目标设备', true);
+    return;
+  }
+  const clip = await api.readClipboardText();
+  if (!clip || !clip.trim()) {
+    showToast('系统剪贴板中没有文本内容', true);
+    return;
+  }
+  el.btnQuickClipSend.disabled = true;
+  try {
+    const res = await api.sendText(state.selectedPeerId, clip, 'auto');
+    if (res) {
+      state.transfers.set(res.id, res);
+      renderTransfers();
+      const fmt = textParser.detectFormat(clip);
+      const label = textParser.FORMAT_META[fmt]?.label || '文本';
+      showToast(`已将剪贴板内容 (${label}) 秒传给对方`);
+    }
+  } catch (err) {
+    showToast(err.message || '剪贴板发送失败', true);
+  } finally {
+    el.btnQuickClipSend.disabled = !state.selectedPeerId;
+  }
+});
+
+el.textInput?.addEventListener('input', updateComposerStatus);
+el.textFormatSelect?.addEventListener('change', updateComposerStatus);
+el.btnComposerEdit?.addEventListener('click', () => setComposerPreview(false));
+el.btnComposerPreview?.addEventListener('click', () => setComposerPreview(true));
+
+el.textInput?.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    e.preventDefault();
+    sendCurrentText();
+    return;
+  }
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    const start = el.textInput.selectionStart;
+    const end = el.textInput.selectionEnd;
+    el.textInput.value = `${el.textInput.value.slice(0, start)}  ${el.textInput.value.slice(end)}`;
+    el.textInput.selectionStart = el.textInput.selectionEnd = start + 2;
+    updateComposerStatus();
+  }
+});
+
+el.btnPasteClip?.addEventListener('click', async () => {
+  const clip = await api.readClipboardText();
+  if (!clip) {
+    showToast('剪贴板为空', true);
+    return;
+  }
+  el.textInput.value = clip;
+  updateComposerStatus();
+  showToast('已粘贴系统剪贴板内容');
+});
+
+el.btnFormatText?.addEventListener('click', () => {
+  const raw = el.textInput.value;
+  if (!raw.trim()) return;
+  try {
+    const res = textParser.formatText(raw, el.textFormatSelect.value);
+    if (res.ok) {
+      el.textInput.value = res.text;
+      updateComposerStatus();
+      showToast(`已完成 ${res.format.toUpperCase()} 格式化`);
+    } else {
+      showToast(res.reason, true);
+    }
+  } catch (err) {
+    showToast(`格式化失败：${err.message}`, true);
+  }
+});
+
+el.btnClearText?.addEventListener('click', () => {
+  el.textInput.value = '';
+  setComposerPreview(false);
+});
+
+el.btnSendText?.addEventListener('click', sendCurrentText);
+
+// Fullscreen Viewer Events
+el.btnViewerRendered?.addEventListener('click', () => {
+  state.viewerMode = 'rendered';
+  renderTextViewer();
+});
+el.btnViewerRaw?.addEventListener('click', () => {
+  state.viewerMode = 'raw';
+  renderTextViewer();
+});
+el.viewerFormatSelect?.addEventListener('change', () => {
+  if (!state.viewerTransferId) return;
+  state.cardFormatOverride.set(state.viewerTransferId, el.viewerFormatSelect.value);
+  renderTextViewer();
+  renderTransfers();
+});
+el.btnViewerFormat?.addEventListener('click', () => {
+  const t = state.transfers.get(state.viewerTransferId);
+  if (!t?.text) return;
+  try {
+    const res = textParser.formatText(t.text, getEffectiveTextFormat(t));
+    if (res.ok) {
+      t.text = res.text;
+      renderTextViewer();
+      renderTransfers();
+      showToast(`已完成 ${res.format.toUpperCase()} 美化`);
+    }
+  } catch (err) {
+    showToast(`美化失败：${err.message}`, true);
+  }
+});
+el.btnViewerSave?.addEventListener('click', async () => {
+  const t = state.transfers.get(state.viewerTransferId);
+  if (t?.text) await saveTransferTextToFile(t);
+});
+el.btnViewerCopy?.addEventListener('click', async () => {
+  const t = state.transfers.get(state.viewerTransferId);
+  if (t?.text) {
+    await api.copyText(t.text);
+    showToast('已复制全文到剪贴板');
+  }
+});
+el.viewerBody?.addEventListener('click', (e) => {
+  const extLink = e.target.closest('[data-external-url]');
+  if (extLink) {
+    e.preventDefault();
+    api.openExternalUrl(extLink.dataset.externalUrl);
+  }
+});
+el.textLivePreview?.addEventListener('click', (e) => {
+  const extLink = e.target.closest('[data-external-url]');
+  if (extLink) {
+    e.preventDefault();
+    api.openExternalUrl(extLink.dataset.externalUrl);
   }
 });
 
@@ -693,6 +1158,9 @@ function syncSettingsForm() {
   el.settingLanes.value = String(state.settings.maxLanes || 8);
   el.lanesValue.textContent = `${state.settings.maxLanes || 8} 通道`;
   el.settingAutoAccept.checked = Boolean(state.settings.autoAccept);
+  if (el.settingAutoCopyText) {
+    el.settingAutoCopyText.checked = Boolean(state.settings.autoCopyText);
+  }
   el.settingMinimizeTray.checked = Boolean(state.settings.minimizeToTray);
   const count = (state.settings.trustedDeviceIds || []).length;
   el.trustedCountLabel.textContent = `当前已信任 ${count} 台设备（来自信任设备的文件会自动接收）`;
@@ -743,6 +1211,7 @@ el.btnSaveSettings.addEventListener('click', async () => {
     deviceName: el.settingDeviceName.value.trim(),
     maxLanes: Number(el.settingLanes.value),
     autoAccept: el.settingAutoAccept.checked,
+    autoCopyText: el.settingAutoCopyText ? el.settingAutoCopyText.checked : false,
     minimizeToTray: el.settingMinimizeTray.checked,
   });
   if (res?.settings) state.settings = res.settings;
@@ -778,6 +1247,15 @@ api.onIncomingOffer((offer) => {
   if (offer?.id) {
     state.transfers.set(offer.id, offer);
     renderTransfers();
+  }
+});
+
+api.onIncomingText((item) => {
+  if (item?.id) {
+    state.transfers.set(item.id, item);
+    renderTransfers();
+    const copiedHint = state.settings?.autoCopyText ? '（已自动复制到剪贴板）' : '';
+    showToast(`收到来自 ${item.peer?.name || '设备'} 的文本${copiedHint}`);
   }
 });
 

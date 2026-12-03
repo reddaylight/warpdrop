@@ -498,11 +498,14 @@ class TransferEngine extends EventEmitter {
   _serializeTransfer(s) {
     return {
       id: s.id,
+      kind: s.kind || 'files', // 'files' | 'text'
       direction: s.direction, // 'send' | 'receive'
       peer: s.peer,
       status: s.status, // 'scanning' | 'waiting_accept' | 'transferring' | 'completed' | 'rejected' | 'cancelled' | 'error'
       title: s.title,
-      topLevelNames: s.topLevelNames,
+      text: s.kind === 'text' ? s.text : undefined,
+      textFormat: s.kind === 'text' ? (s.textFormat || 'auto') : undefined,
+      topLevelNames: s.topLevelNames || [],
       totalFiles: s.totalFiles,
       totalDirs: s.totalDirs,
       totalBytes: s.totalBytes,
@@ -863,6 +866,79 @@ class TransferEngine extends EventEmitter {
       leftover,
       async (msg) => {
         if (!msg || typeof msg.type !== 'string') return;
+
+        if (msg.type === 'TEXT_MESSAGE') {
+          if (session) return;
+          const transferId = String(msg.transferId || '');
+          if (!/^[a-f0-9]{16}$/i.test(transferId) || typeof msg.text !== 'string') {
+            socket.destroy();
+            return;
+          }
+          const textBuf = Buffer.from(msg.text, 'utf8');
+          if (textBuf.length > 16 * 1024 * 1024) {
+            socket.end(encodeControlMessage({ type: 'TEXT_ERR', transferId, reason: '文本超过 16 MB 上限' }));
+            return;
+          }
+          if (msg.crc32 !== undefined && fastCrc32(textBuf) !== (Number(msg.crc32) >>> 0)) {
+            socket.end(encodeControlMessage({ type: 'TEXT_ERR', transferId, reason: '文本 CRC32 校验失败' }));
+            return;
+          }
+
+          const sender = {
+            id: String(msg.sender?.id || 'unknown'),
+            name: String(msg.sender?.name || socket.remoteAddress || '未知设备'),
+            platform: String(msg.sender?.platform || 'unknown'),
+            ip: String(msg.sender?.ip || socket.remoteAddress || '').replace(/^::ffff:/, ''),
+          };
+
+          const cleanTitle =
+            typeof msg.title === 'string' && msg.title.trim()
+              ? msg.title.trim().slice(0, 80)
+              : this._buildTextTitle(msg.text);
+
+          session = {
+            id: transferId,
+            kind: 'text',
+            direction: 'receive',
+            peer: sender,
+            status: 'completed',
+            title: cleanTitle,
+            text: msg.text,
+            textFormat: String(msg.format || 'auto'),
+            topLevelNames: [],
+            totalFiles: 1,
+            totalDirs: 0,
+            totalBytes: textBuf.length,
+            bytesDone: textBuf.length,
+            filesDone: 1,
+            speedBps: 0,
+            avgSpeedBps: textBuf.length * 100,
+            etaSeconds: 0,
+            lanes: 1,
+            reverseInfo,
+            reverseMode: Boolean(reverseInfo),
+            controlSocket: socket,
+            dataSockets: new Set(),
+            createdAt: Date.now(),
+            startedAt: Date.now(),
+            elapsedMs: 1,
+            verified: true,
+            aborted: false,
+            cleanedUp: false,
+            error: null,
+          };
+
+          this.transfers.set(transferId, session);
+          try {
+            socket.end(encodeControlMessage({ type: 'TEXT_ACK', transferId }));
+          } catch {
+            // ignore
+          }
+          const serialized = this._serializeTransfer(session);
+          this.emit('transfer-update', serialized);
+          this.emit('incoming-text', serialized);
+          return;
+        }
 
         if (msg.type === 'OFFER') {
           if (session) return;
@@ -1546,104 +1622,9 @@ class TransferEngine extends EventEmitter {
     session.status = 'waiting_accept';
     this._emitTransfer(session);
 
-    // 2. Open Control TCP channel with Smart Route Cache:
-    //    If this peer recently required Reverse-Connect AND its TCP signal link is alive,
-    //    skip the 1.5s blocked direct timeout for 0ms instant startup!
-    let controlSocket = null;
-    let controlLeftover = null;
-    let directError = null;
-    let activeDirectIp = session.peer.ip;
-
-    const cachedRoute = this.peerRouteCache.get(session.peer.id);
-    const preferReverseNow =
-      cachedRoute &&
-      cachedRoute.mode === 'reverse' &&
-      cachedRoute.ip === session.peer.ip &&
-      cachedRoute.expiresAt > Date.now() &&
-      this.signalSockets.has(session.peer.id);
-
-    const tryDirectConnect = async () => {
-      const candidateIps = Array.from(
-        new Set([session.peer.ip, ...(session.peer.ips || [])].filter(Boolean))
-      );
-      for (let i = 0; i < candidateIps.length; i++) {
-        const candidateIp = candidateIps[i];
-        if (session.aborted) return false;
-        try {
-          controlSocket = await this._connectTcp(candidateIp, session.peer.port, i === 0 ? 1500 : 900);
-          activeDirectIp = candidateIp;
-          session.peer.ip = candidateIp;
-          this.peerRouteCache.set(session.peer.id, {
-            mode: 'direct',
-            ip: candidateIp,
-            expiresAt: Date.now() + 5 * 60 * 1000,
-          });
-          return true;
-        } catch (err) {
-          if (!directError) directError = err;
-        }
-      }
-      return false;
-    };
-
-    const tryReverseConnect = async () => {
-      const canReverse =
-        this.signalSockets.has(session.peer.id) || typeof this.requestReverseConnect === 'function';
-      if (!canReverse || session.aborted) return false;
-
-      const revResult = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          this.pendingReverseControl.delete(session.id);
-          reject(new Error('反向穿透超时'));
-        }, 7000);
-        this.pendingReverseControl.set(session.id, { resolve, reject, timer });
-
-        // Path 1 (1ms, 100% firewall-proof): trigger over already-open persistent TCP signal link
-        this._sendSignalReverseConnect(session.peer.id, session.id);
-
-        // Path 2 (belt-and-suspenders): also send UDP broadcast + multicast + unicast trigger
-        if (typeof this.requestReverseConnect === 'function') {
-          this.requestReverseConnect(session.peer, session.id);
-        }
-      });
-
-      controlSocket = revResult.socket;
-      controlLeftover = revResult.leftover;
-      session.reverseMode = true;
-      this.peerRouteCache.set(session.peer.id, {
-        mode: 'reverse',
-        ip: session.peer.ip,
-        expiresAt: Date.now() + 5 * 60 * 1000,
-      });
-      this._emitTransfer(session);
-      return true;
-    };
-
-    if (preferReverseNow) {
-      try {
-        await tryReverseConnect();
-      } catch {
-        this.peerRouteCache.delete(session.peer.id);
-        await tryDirectConnect();
-      }
-    } else {
-      const directOk = await tryDirectConnect();
-      if (!directOk && !session.aborted) {
-        try {
-          await tryReverseConnect();
-        } catch {
-          if (session.aborted) return;
-          const hostHint = `${session.peer.ip}:${session.peer.port}`;
-          throw new Error(
-            `连接 ${hostHint} 超时（请确认两端均为 WarpDrop v1.2+，或在 Windows 设置中点击「一键放行防火墙」）`
-          );
-        }
-      }
-    }
-
-    if (!controlSocket) {
-      throw directError || new Error(`无法连接到 ${session.peer.ip}:${session.peer.port}`);
-    }
+    // 2. Open Control TCP channel (Direct with Smart Route Cache + Firewall-Proof Reverse-Connect)
+    const { socket: controlSocket, leftover: controlLeftover, activeDirectIp } =
+      await this._openControlChannel(session);
 
     if (session.aborted) {
       controlSocket.destroy();
@@ -1912,6 +1893,14 @@ class TransferEngine extends EventEmitter {
       this._emitTransfer(session);
     } catch (err) {
       await session.readPool.closeAll().catch(() => {});
+      // Give the control channel a brief moment to deliver an in-flight CANCEL/ERROR frame
+      // before reporting a peer-reset data lane (ECONNRESET/EPIPE) as an error.
+      if (!session.aborted && session.controlSocket && !session.controlSocket.destroyed) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      if (session.aborted || session.status === 'cancelled' || session.status === 'rejected') {
+        return;
+      }
       throw err;
     }
   }
@@ -1977,13 +1966,7 @@ class TransferEngine extends EventEmitter {
       revLanes.reject(new Error('已取消传输'));
     }
 
-    // Halt all data lane traffic immediately
-    for (const sock of session.dataSockets) {
-      try { sock.destroy(); } catch { /* ignore */ }
-    }
-    session.dataSockets.clear();
-
-    // Flush CANCEL cleanly over controlSocket before closing so the peer receives it reliably
+    // Flush CANCEL cleanly over controlSocket FIRST before resetting data lanes so the peer sees CANCEL cleanly
     const ctrl = session.controlSocket;
     session.controlSocket = null;
     if (ctrl && !ctrl.destroyed) {
@@ -1997,6 +1980,12 @@ class TransferEngine extends EventEmitter {
         try { ctrl.destroy(); } catch { /* ignore */ }
       }
     }
+
+    // Halt all data lane traffic immediately
+    for (const sock of session.dataSockets) {
+      try { sock.destroy(); } catch { /* ignore */ }
+    }
+    session.dataSockets.clear();
 
     if (session.direction === 'receive') {
       await this._cleanupPartialFiles(session);
@@ -2085,6 +2074,255 @@ class TransferEngine extends EventEmitter {
         // ignore
       }
     }
+  }
+
+  /**
+   * Shared firewall-proof control channel connector (Direct + Smart Route Cache + ROLE_SIGNAL Reverse-Connect).
+   * Used by both file/folder transfers and instant text/code transfers.
+   */
+  async _openControlChannel(session) {
+    let controlSocket = null;
+    let controlLeftover = null;
+    let directError = null;
+    let activeDirectIp = session.peer.ip;
+
+    const cachedRoute = this.peerRouteCache.get(session.peer.id);
+    const preferReverseNow =
+      cachedRoute &&
+      cachedRoute.mode === 'reverse' &&
+      cachedRoute.ip === session.peer.ip &&
+      cachedRoute.expiresAt > Date.now() &&
+      this.signalSockets.has(session.peer.id);
+
+    const tryDirectConnect = async () => {
+      const candidateIps = Array.from(
+        new Set([session.peer.ip, ...(session.peer.ips || [])].filter(Boolean))
+      );
+      for (let i = 0; i < candidateIps.length; i++) {
+        const candidateIp = candidateIps[i];
+        if (session.aborted) return false;
+        try {
+          controlSocket = await this._connectTcp(candidateIp, session.peer.port, i === 0 ? 1500 : 900);
+          activeDirectIp = candidateIp;
+          session.peer.ip = candidateIp;
+          this.peerRouteCache.set(session.peer.id, {
+            mode: 'direct',
+            ip: candidateIp,
+            expiresAt: Date.now() + 5 * 60 * 1000,
+          });
+          return true;
+        } catch (err) {
+          if (!directError) directError = err;
+        }
+      }
+      return false;
+    };
+
+    const tryReverseConnect = async () => {
+      const canReverse =
+        this.signalSockets.has(session.peer.id) || typeof this.requestReverseConnect === 'function';
+      if (!canReverse || session.aborted) return false;
+
+      const revResult = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.pendingReverseControl.delete(session.id);
+          reject(new Error('反向穿透超时'));
+        }, 7000);
+        this.pendingReverseControl.set(session.id, { resolve, reject, timer });
+
+        this._sendSignalReverseConnect(session.peer.id, session.id);
+        if (typeof this.requestReverseConnect === 'function') {
+          this.requestReverseConnect(session.peer, session.id);
+        }
+      });
+
+      controlSocket = revResult.socket;
+      controlLeftover = revResult.leftover;
+      session.reverseMode = true;
+      this.peerRouteCache.set(session.peer.id, {
+        mode: 'reverse',
+        ip: session.peer.ip,
+        expiresAt: Date.now() + 5 * 60 * 1000,
+      });
+      this._emitTransfer(session);
+      return true;
+    };
+
+    if (preferReverseNow) {
+      try {
+        await tryReverseConnect();
+      } catch {
+        this.peerRouteCache.delete(session.peer.id);
+        await tryDirectConnect();
+      }
+    } else {
+      const directOk = await tryDirectConnect();
+      if (!directOk && !session.aborted) {
+        try {
+          await tryReverseConnect();
+        } catch {
+          if (session.aborted) return { socket: null, leftover: null, activeDirectIp };
+          const hostHint = `${session.peer.ip}:${session.peer.port}`;
+          throw new Error(
+            `连接 ${hostHint} 超时（请确认两端均为最新版 WarpDrop，或在 Windows 设置中点击「一键放行防火墙」）`
+          );
+        }
+      }
+    }
+
+    if (!controlSocket) {
+      throw directError || new Error(`无法连接到 ${session.peer.ip}:${session.peer.port}`);
+    }
+
+    return { socket: controlSocket, leftover: controlLeftover, activeDirectIp };
+  }
+
+  /**
+   * Instant cross-device text/code snippet transfer (Markdown, SQL, JSON, YAML, Shell, Code, URL, Plain Text).
+   * Reuses direct + firewall-proof ROLE_SIGNAL Reverse-Connect + CRC32 integrity verification.
+   */
+  async sendTextToPeer(peer, text, options = {}) {
+    if (!peer || !peer.ip || !peer.port) {
+      throw new Error('请先选择目标设备');
+    }
+    if (typeof text !== 'string' || !text.trim()) {
+      throw new Error('发送的文本内容不能为空');
+    }
+    const textBuf = Buffer.from(text, 'utf8');
+    if (textBuf.length > 16 * 1024 * 1024) {
+      throw new Error('单次文本内容不能超过 16 MB（超大文本建议保存为文件发送）');
+    }
+
+    const transferId = crypto.randomBytes(8).toString('hex');
+    const format = String(options.format || 'auto');
+    const title =
+      typeof options.title === 'string' && options.title.trim()
+        ? options.title.trim().slice(0, 80)
+        : this._buildTextTitle(text);
+
+    const session = {
+      id: transferId,
+      kind: 'text',
+      direction: 'send',
+      peer: {
+        id: peer.id,
+        name: peer.name,
+        platform: peer.platform,
+        ip: peer.ip,
+        ips: Array.isArray(peer.ips) ? peer.ips : [peer.ip],
+        port: peer.port,
+        discoveryPort: peer.discoveryPort,
+      },
+      status: 'transferring',
+      title,
+      text,
+      textFormat: format,
+      topLevelNames: [],
+      totalFiles: 1,
+      totalDirs: 0,
+      totalBytes: textBuf.length,
+      bytesDone: 0,
+      filesDone: 0,
+      speedBps: 0,
+      avgSpeedBps: 0,
+      etaSeconds: 0,
+      lanes: 1,
+      reverseMode: false,
+      controlSocket: null,
+      dataSockets: new Set(),
+      createdAt: Date.now(),
+      startedAt: Date.now(),
+      elapsedMs: 0,
+      verified: false,
+      aborted: false,
+      cleanedUp: false,
+      error: null,
+    };
+
+    this.transfers.set(transferId, session);
+    this._emitTransfer(session);
+
+    try {
+      const { socket: controlSocket, leftover: controlLeftover } =
+        await this._openControlChannel(session);
+
+      if (session.aborted || !controlSocket) {
+        if (controlSocket) controlSocket.destroy();
+        return this._serializeTransfer(session);
+      }
+      session.controlSocket = controlSocket;
+
+      const ackPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('等待对端文本确认超时')), 8000);
+        const finish = (err, val) => {
+          clearTimeout(timer);
+          if (err) reject(err);
+          else resolve(val);
+        };
+        attachControlReader(
+          controlSocket,
+          controlLeftover,
+          (msg) => {
+            if (!msg) return;
+            if (msg.type === 'TEXT_ACK') finish(null, msg);
+            else if (msg.type === 'TEXT_ERR') finish(new Error(msg.reason || '对端拒收文本'));
+          },
+          (err) => finish(err)
+        );
+        controlSocket.once('error', (err) => finish(err));
+        controlSocket.once('close', () => finish(new Error('连接意外关闭（请确认对端已升级至 WarpDrop v1.5+）')));
+      });
+
+      const localInfo = this.getLocalInfo();
+      if (!session.reverseMode) {
+        controlSocket.write(buildHandshake(ROLE_CONTROL));
+      }
+      controlSocket.write(
+        encodeControlMessage({
+          type: 'TEXT_MESSAGE',
+          transferId: session.id,
+          format,
+          title,
+          text,
+          crc32: fastCrc32(textBuf),
+          sender: {
+            id: localInfo.id,
+            name: localInfo.name,
+            platform: localInfo.platform,
+            ip: localInfo.primaryIp,
+          },
+        })
+      );
+
+      await ackPromise;
+
+      session.bytesDone = textBuf.length;
+      session.filesDone = 1;
+      session.elapsedMs = Math.max(1, Date.now() - session.startedAt);
+      session.avgSpeedBps = textBuf.length / (session.elapsedMs / 1000);
+      session.verified = true;
+      session.status = 'completed';
+      this._closeSessionSockets(session);
+      this._emitTransfer(session);
+      return this._serializeTransfer(session);
+    } catch (err) {
+      if (session.status !== 'cancelled') {
+        session.status = 'error';
+        session.error = err.message || '发送文本失败';
+        this._closeSessionSockets(session);
+        this._emitTransfer(session);
+      }
+      throw err;
+    }
+  }
+
+  _buildTextTitle(text) {
+    const firstLine = String(text || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0);
+    if (!firstLine) return '文本片段';
+    return firstLine.length > 48 ? `${firstLine.slice(0, 48)}…` : firstLine;
   }
 
   _buildTransferTitle(topNames, totalFiles, totalDirs) {

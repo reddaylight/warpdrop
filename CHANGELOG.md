@@ -5,6 +5,21 @@ All notable changes to **WarpDrop** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-03
+
+### Added (Instant Cross-Device Text & Code Transfer)
+- **跨设备纯文本 / 代码秒传（无需存成文件）**：新增 `TEXT_MESSAGE` / `TEXT_ACK` 传输协议，直接复用智能路由缓存与 `ROLE_SIGNAL` 反向穿透通道，支持单次最大 **16 MB** UTF-8 文本 + 硬件级 CRC32 校验，免确认毫秒级送达。
+- **内置零依赖多格式自动识别、解析渲染与一键美化（`text-parser.js`）**：
+  - **Markdown (`.md`)**：完整渲染标题、任务列表、表格、引用、行内代码、安全外链及嵌套围栏代码块的语法高亮，严格转义原始 HTML 与拦截 `javascript:` 链接防 XSS。
+  - **SQL (`.sql`)**：语法高亮 + **一键 SQL 美化缩进**（自动大写关键字、按子句换行缩进并完整保留字符串/注释字面量）。
+  - **JSON (`.json`)**：语法高亮 + **一键 JSON 缩进格式化**。
+  - **YAML / Shell / 通用代码 / URL 链接 / 纯文本**：自动识别高亮，URL 支持安全一键在浏览器中打开。
+- **桌面端交互全面升级**：
+  - 主区新增 `传文件 / 文件夹` 与 `传文本 / 代码` 双模式切换 + 顶部 `⚡ 剪贴板秒发` 一键直传当前剪贴板内容。
+  - 文本编辑器支持格式手动覆盖、实时自动识别徽章、`编辑 / 实时预览` 切换、`Tab` 缩进、`Cmd/Ctrl + Enter` 快捷键发送及一键美化。
+  - 传输队列内嵌富文本卡片，支持 inline 预览、`一键复制`、`源码 / 解析` 切换、`美化`、`另存为文件`（自动匹配 `.md` / `.sql` / `.json` / `.yml` / `.sh` / `.txt` 扩展名）与 **全屏阅读器弹窗**。
+  - 设置页新增「**收到文本时自动写入本机剪贴板**」开关（默认关闭，保护隐私，按需开启可实现跨电脑秒贴）。
+
 ## [1.4.0] - 2026-12-03
 
 ### Added (Zero-Friction Onboarding & Installer UX)

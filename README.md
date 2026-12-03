@@ -1,9 +1,9 @@
 <div align="center">
   <img src="assets/logo.png" alt="WarpDrop Logo" width="96" height="96" />
   <h1>WarpDrop</h1>
-  <p><strong>macOS &amp; Windows 跨平台极速局域网文件/文件夹快传工具</strong></p>
+  <p><strong>macOS &amp; Windows 跨平台极速局域网文件 / 文件夹 / 文本代码快传工具</strong></p>
   <p>
-    同一 Wi-Fi 自动发现 · 6 通道并行 TCP 满速直传 · 整个文件夹无损保留结构 · 小文件零握手流水线 · CRC32 硬件级校验
+    同一 Wi-Fi 自动发现 · 8 通道并行 TCP 满速直传 · 跨设备文本/Markdown/SQL/JSON 实时解析秒传 · 整个文件夹无损保留结构 · CRC32 硬件级校验
   </p>
   <p>
     <a href="https://github.com/reddaylight/warpdrop/releases"><img src="https://img.shields.io/github/v/release/reddaylight/warpdrop?style=flat-square&color=0ea5e9&label=Release" alt="Release" /></a>
@@ -68,6 +68,11 @@ curl -fsSL https://raw.githubusercontent.com/reddaylight/warpdrop/main/scripts/i
 - **零拷贝帧封装 + 硬件级 CRC32 校验**：纯二进制帧协议（单块仅 21 字节头部开销），结合 `socket.cork()` 与原生 C++ `zlib.crc32` 实现每块实时校验。
 - **内存与句柄严格有界**：双端采用引用计数 LRU 文件句柄池与 TCP 背压流控，传输数万个小文件或数十 GB 超大文件也不会触发 `EMFILE` 或内存飙升。
 - **原生桌面交互体验**：支持将文件/文件夹直接拖拽到主窗口或**左侧任意设备卡片**上立即开传；支持「信任并接收」与自动接收、同名自动递增防覆盖、系统托盘后台常驻。
+
+### 3. 跨设备文本 / 代码秒传与多格式智能解析（v1.5 新增）
+- **告别“先建文件再传”**：支持直接粘贴发送文本或点击 `⚡ 剪贴板秒发`，复用 `ROLE_SIGNAL` 反向穿透与智能路由，最高支持 **16 MB** UTF-8 内容 + CRC32 校验毫秒级直达。
+- **零依赖格式识别、渲染与一键美化**：自动识别并高亮渲染 **Markdown**（含表格、任务列表与嵌套代码块高亮）、**SQL**（支持一键美化排版）、**JSON**（支持一键格式化）、**YAML**、**Shell**、**代码片段** 与 **URL 链接**，严格防 XSS。
+- **即看、即复制、即落盘**：传输卡片内置预览与全屏阅读器，支持 `源码 / 解析` 切换、一键复制、按格式扩展名（`.md` / `.sql` / `.json` 等）另存为文件，以及可选的「收到文本自动复制到剪贴板」跨机无缝粘贴。
 
 ---
 
