@@ -21,6 +21,7 @@ class SettingsStore {
       autoAccept: false,
       trustedDeviceIds: [],
       minimizeToTray: true,
+      dismissedSetupTip: false,
     };
     this.data = this._load();
   }
@@ -77,6 +78,9 @@ class SettingsStore {
     }
     if (typeof patch.minimizeToTray === 'boolean') {
       this.data.minimizeToTray = patch.minimizeToTray;
+    }
+    if (typeof patch.dismissedSetupTip === 'boolean') {
+      this.data.dismissedSetupTip = patch.dismissedSetupTip;
     }
     if (Array.isArray(patch.trustedDeviceIds)) {
       this.data.trustedDeviceIds = Array.from(new Set(patch.trustedDeviceIds.map(String)));

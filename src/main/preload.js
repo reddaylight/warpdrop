@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('warpdrop', {
   updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),
   clearTrustedDevices: () => ipcRenderer.invoke('settings:clear-trusted'),
   copyText: (text) => ipcRenderer.invoke('clipboard:write', text),
+  checkReadiness: () => ipcRenderer.invoke('system:check-readiness'),
+  openMacLocalNetworkSettings: () => ipcRenderer.invoke('system:open-macos-local-network'),
   allowWindowsFirewall: () => ipcRenderer.invoke('system:allow-windows-firewall'),
 
   onPeersChanged: (cb) => subscribe('peers:changed', cb),

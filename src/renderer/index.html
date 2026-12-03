@@ -50,6 +50,14 @@
           <span>连接 IP</span>
         </button>
 
+        <button class="icon-btn" id="btnHelp" title="新手指南与局域网体检">
+          <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10" />
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+        </button>
+
         <button class="icon-btn" id="btnSettings" title="传输与接收设置">
           <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3" />
@@ -86,8 +94,20 @@
         </div>
       </aside>
 
-      <!-- Right Content: Incoming Offers + Drop Zone + Transfers -->
+      <!-- Right Content: Setup Readiness Banner + Incoming Offers + Drop Zone + Transfers -->
       <section class="content">
+        <!-- Smart First-Run Readiness Tip Banner (hidden automatically when configured) -->
+        <div class="setup-banner" id="setupBanner" hidden>
+          <div class="setup-banner-text">
+            <strong id="setupBannerTitle">首次使用网络提示</strong>
+            <span id="setupBannerDesc"></span>
+          </div>
+          <div class="setup-banner-actions">
+            <button class="btn-trust" id="btnBannerAction">去配置</button>
+            <button class="text-btn" id="btnBannerDismiss">知道了</button>
+          </div>
+        </div>
+
         <!-- Incoming Pending Offers -->
         <div class="offers-stack" id="offersStack"></div>
 
@@ -252,6 +272,33 @@
       </div>
       <div class="modal-footer">
         <button class="btn-primary" id="btnSaveSettings">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Beginner Guide & Network Health Doctor -->
+  <div class="modal-backdrop" id="helpModal" hidden>
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h3>局域网体检 &amp; 新手快速指南</h3>
+        <button class="modal-close" data-close="helpModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="health-list" id="healthList"></div>
+
+        <div class="guide-box">
+          <h4>30 秒上手 &amp; 常见问题</h4>
+          <ul>
+            <li><strong>两台电脑互相看不到？</strong> 确认连接同一 Wi-Fi（非访客隔离网络），点击顶部 <strong>「连接 IP」→「开始扫描」</strong> 可绕过路由器广播限制。</li>
+            <li><strong>Mac 提示「本地网络权限」？</strong> 请在「系统设置 → 隐私与安全性 → 本地网络」中打开 WarpDrop 开关。</li>
+            <li><strong>传输速度慢？</strong> 确保两端都连在 <strong>5 GHz Wi-Fi（Wi-Fi 6/6E）</strong>，并在设置里使用 <strong>8 通道并行</strong>（2.4 GHz 物理上限仅 5–10 MB/s）。</li>
+            <li><strong>接收的文件存在哪？</strong> 点击左侧底部 <strong>「接收目录」</strong> 或传输记录右侧 <strong>「打开位置」</strong> 一键直达。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-secondary" id="btnRecheckHealth">重新体检</button>
+        <button class="btn-primary" data-close="helpModal">我知道了</button>
       </div>
     </div>
   </div>

@@ -100,6 +100,33 @@ jobs:
           name: WarpDrop ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
           draft: false
+          body: |
+            ## 🚀 新手零门槛安装指南
+
+            ### 🍎 macOS（Apple Silicon M 系列 & Intel）
+            **方式一：小白一键安装（强烈推荐，自动识别芯片，彻底避免「已损坏 / 无法验证开发者」拦截）**
+            打开 Mac「终端 (Terminal)」，复制粘贴下面一行并回车，装完会自动打开 WarpDrop：
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/reddaylight/warpdrop/main/scripts/install-mac.sh | bash
+            ```
+
+            **方式二：手动下载 `.dmg` 安装**
+            - M1/M2/M3/M4 芯片下载 `WarpDrop-*-arm64.dmg`，Intel 芯片下载 `WarpDrop-*.dmg`，拖入「应用程序」。
+            - 开源软件无付费苹果开发者公证，如首次打开提示「无法验证开发者」或「已损坏」，在终端执行一次：
+              ```bash
+              xattr -cr /Applications/WarpDrop.app
+              ```
+            - 首次启动如弹出「查找本地网络上的设备」，请点击 **允许**。
+
+            ---
+
+            ### 🪟 Windows（64 位 x64）
+            - **强烈推荐下载 `WarpDrop-*-win-x64-setup.exe`（标准安装版）**：安装过程已内置**自动配置 Windows 防火墙放行规则**（公用 + 专用 Wi-Fi 全放行，卸载自动清理），装完即可与 Mac 双向满速互传！
+            - 若首次双击 `.exe` 出现蓝色 **Windows 已保护你的电脑（SmartScreen）** 提示（开源未购付费商业证书的常见提示）：
+              1. 点击提示语下方的 **「更多信息 (More info)」**
+              2. 点击右下角 **「仍要运行 (Run anyway)」** 即可正常安装。
+
+            ---
           files: |
             release-assets/*.dmg
             release-assets/*.exe

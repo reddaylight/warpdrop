@@ -407,20 +407,66 @@ function registerIpcHandlers() {
     return true;
   });
 
+  ipcMain.handle('system:check-readiness', async () => {
+    const local = discovery.getLocalInfo();
+    const settings = store.getAll();
+    const hasLanIp = Boolean(local.primaryIp && local.primaryIp !== '127.0.0.1');
+    let windowsFirewallAllowed = null;
+
+    if (process.platform === 'win32') {
+      windowsFirewallAllowed = await new Promise((resolve) => {
+        execFile(
+          'netsh',
+          ['advfirewall', 'firewall', 'show', 'rule', 'name=WarpDrop TCP'],
+          { windowsHide: true },
+          (err) => resolve(!err)
+        );
+      });
+    }
+
+    return {
+      platform: process.platform,
+      hasLanIp,
+      primaryIp: local.primaryIp,
+      allLanIps: local.ips || [],
+      transferPort: transferEngine?.port || DEFAULT_TRANSFER_PORT,
+      discoveryPort: discovery?.boundDiscoveryPort || 41234,
+      windowsFirewallAllowed,
+      dismissedSetupTip: Boolean(settings.dismissedSetupTip),
+    };
+  });
+
+  ipcMain.handle('system:open-macos-local-network', async () => {
+    if (process.platform !== 'darwin') return false;
+    try {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork');
+      return true;
+    } catch {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security');
+      return true;
+    }
+  });
+
   ipcMain.handle('system:allow-windows-firewall', async () => {
     if (process.platform !== 'win32') {
       return { ok: false, message: '仅 Windows 系统需要放行防火墙规则' };
     }
     const tcpPort = transferEngine?.port || DEFAULT_TRANSFER_PORT;
-    const psCmd =
-      `Start-Process netsh -Verb RunAs -Wait -ArgumentList 'advfirewall firewall add rule name="WarpDrop TCP" dir=in action=allow protocol=TCP localport=${tcpPort} profile=any'; ` +
-      `Start-Process netsh -Verb RunAs -Wait -ArgumentList 'advfirewall firewall add rule name="WarpDrop UDP" dir=in action=allow protocol=UDP localport=41234 profile=any'`;
+    const exePath = process.execPath.replace(/"/g, '');
+    const innerCmd =
+      `netsh advfirewall firewall delete rule name="WarpDrop TCP" & ` +
+      `netsh advfirewall firewall delete rule name="WarpDrop UDP" & ` +
+      `netsh advfirewall firewall delete rule name="WarpDrop App" & ` +
+      `netsh advfirewall firewall add rule name="WarpDrop TCP" dir=in action=allow protocol=TCP localport=${tcpPort} profile=any & ` +
+      `netsh advfirewall firewall add rule name="WarpDrop UDP" dir=in action=allow protocol=UDP localport=41234 profile=any & ` +
+      `netsh advfirewall firewall add rule name="WarpDrop App" dir=in action=allow program="${exePath}" profile=any`;
+    const psCmd = `Start-Process cmd.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '/c','${innerCmd.replace(/'/g, "''")}'`;
     return await new Promise((resolve) => {
-      execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psCmd], (err) => {
+      execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psCmd], { windowsHide: true }, (err) => {
         if (err) {
-          resolve({ ok: false, message: '未获取管理员授权或已取消，可手动在管理员终端执行放行命令' });
+          resolve({ ok: false, message: '未获取管理员授权或已取消，可在系统提示中点击「是」完成放行' });
         } else {
-          resolve({ ok: true, message: `已为 TCP ${tcpPort} 和 UDP 41234 添加 Windows 防火墙放行规则` });
+          resolve({ ok: true, message: `已一次性放行 TCP ${tcpPort}、UDP 41234 与 WarpDrop 程序` });
         }
       });
     });

@@ -24,20 +24,32 @@
 
 ---
 
-## 下载与安装
+## 下载与安装（小白零门槛指南）
 
-前往本仓库的 **[Releases 下载页](https://github.com/reddaylight/warpdrop/releases)** 下载对应平台的安装包：
+### 🍎 macOS 一键安装（推荐，免「无法验证 / 已损坏」拦截）
+
+打开 Mac 的「终端 (Terminal)」，粘贴下面这一行命令回车即可自动识别 **M 系列 / Intel 芯片**、下载最新版并安装打开：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/reddaylight/warpdrop/main/scripts/install-mac.sh | bash
+```
+
+> 首次启动若 macOS 弹出「WarpDrop 想要查找本地网络上的设备」，点击 **允许** 即可。
+
+### 🪟 Windows 安装（推荐标准安装版，自动配置防火墙）
+
+前往 **[Releases 下载页](https://github.com/reddaylight/warpdrop/releases)** 下载对应平台的安装包：
 
 | 平台 | 架构 | 推荐安装包 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **macOS** | Apple Silicon (M1/M2/M3/M4) | `WarpDrop-x.y.z-arm64.dmg` | 推荐，拖入「应用程序」即可使用 |
-| **macOS** | Apple Silicon (免安装) | `WarpDrop-x.y.z-arm64-mac.zip` | 解压即用 |
-| **macOS** | Intel (x64) | `WarpDrop-x.y.z-x64.dmg` | GitHub Releases 自动构建提供 |
-| **Windows** | 64 位 (x64) 便携单文件 | `WarpDrop-x.y.z-win-x64-portable.exe` | **推荐**，免安装，双击直接运行 |
+| **Windows** | 64 位 (x64) 标准安装程序 | `WarpDrop-x.y.z-win-x64-setup.exe` | **强烈推荐**，安装时**自动添加 Windows 防火墙放行规则**，零手动配置 |
+| **Windows** | 64 位 (x64) 便携单文件 | `WarpDrop-x.y.z-win-x64-portable.exe` | 免安装双击即用（应用内提供「一键放行防火墙」按钮） |
 | **Windows** | 64 位 (x64) 绿色解压版 | `WarpDrop-x.y.z-win.zip` | 解压后运行 `WarpDrop.exe` |
-| **Windows** | 64 位 (x64) 标准安装程序 | `WarpDrop-x.y.z-win-x64-setup.exe` | GitHub Releases 自动构建提供（可创建桌面快捷方式） |
+| **macOS** | Apple Silicon (M1/M2/M3/M4) | `WarpDrop-x.y.z-arm64.dmg` | 手动拖入「应用程序」安装 |
+| **macOS** | Intel (x64) | `WarpDrop-x.y.z.dmg` | Intel Mac 手动安装版 |
 
-> 所有发布包均附带 `SHA256SUMS.txt` 校验文件，可用于核验下载完整性。
+> **遇到 Windows 蓝色「已保护你的电脑」弹窗怎么办？**
+> 开源项目未购买付费商业签名证书，Windows SmartScreen 首次会提示「未知发布者」。只需点击 **「更多信息 (More info)」** → 点击 **「仍要运行 (Run anyway)」** 即可安全继续。所有安装包均附带 `SHA256SUMS.txt` 可随时验真。
 
 ---
 

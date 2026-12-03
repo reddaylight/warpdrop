@@ -5,6 +5,15 @@ All notable changes to **WarpDrop** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-03
+
+### Added (Zero-Friction Onboarding & Installer UX)
+- **Windows 标准安装程序 (`setup.exe`) 自动配置防火墙**：通过 NSIS 安装钩子（`build/installer.nsh`）在安装时自动放行 `WarpDrop.exe` 及 `TCP 41235` / `UDP 41234`（公用 + 专用网络全生效），卸载时自动清理，彻底告别手动防火墙设置。
+- **macOS 小白一键免拦截安装脚本 (`scripts/install-mac.sh`)**：自动识别 Apple Silicon / Intel 芯片，通过 `curl` + `ditto` 安装到 `/Applications` 并清除隔离标记，彻底绕过浏览器下载触发的 Gatekeeper「无法验证开发者 / 已损坏」弹窗。
+- **应用内「局域网体检 & 新手指南」面板（顶部 `?` 按钮）**：实时检测局域网 IP、传输服务端口与防火墙状态；支持 Windows 单次 UAC 一键放行全部规则，支持 macOS 一键直达「系统设置 → 隐私与安全性 → 本地网络」。
+- **智能首次启动提示条**：仅在检测到便携版未放行防火墙或首次使用 Mac 时温和提示，配好或点击「知道了」后自动永久隐藏。
+- **升级 GitHub Releases 自动发布说明**：每个版本页顶部自动附带小白零门槛图文步骤与 SmartScreen 放行指引。
+
 ## [1.3.0] - 2026-12-03
 
 ### Performance (Turbo Engine)

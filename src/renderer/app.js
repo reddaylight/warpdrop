@@ -21,7 +21,16 @@ const el = {
   btnRefresh: document.getElementById('btnRefresh'),
   refreshIcon: document.getElementById('refreshIcon'),
   btnConnectModal: document.getElementById('btnConnectModal'),
+  btnHelp: document.getElementById('btnHelp'),
   btnSettings: document.getElementById('btnSettings'),
+  setupBanner: document.getElementById('setupBanner'),
+  setupBannerTitle: document.getElementById('setupBannerTitle'),
+  setupBannerDesc: document.getElementById('setupBannerDesc'),
+  btnBannerAction: document.getElementById('btnBannerAction'),
+  btnBannerDismiss: document.getElementById('btnBannerDismiss'),
+  helpModal: document.getElementById('helpModal'),
+  healthList: document.getElementById('healthList'),
+  btnRecheckHealth: document.getElementById('btnRecheckHealth'),
   peerCount: document.getElementById('peerCount'),
   peerList: document.getElementById('peerList'),
   btnOpenSaveDir: document.getElementById('btnOpenSaveDir'),
@@ -784,6 +793,164 @@ api.onSettingsChanged((settings) => {
   if (!el.settingsModal.hidden) syncSettingsForm();
 });
 
+// ==================== Readiness Banner & Network Doctor ====================
+
+let latestReadiness = null;
+
+async function refreshReadiness(renderModal = false) {
+  try {
+    latestReadiness = await api.checkReadiness();
+  } catch {
+    return;
+  }
+  renderSetupBanner(latestReadiness);
+  if (renderModal || !el.helpModal.hidden) {
+    renderHealthModal(latestReadiness);
+  }
+}
+
+function renderSetupBanner(r) {
+  if (!r || !el.setupBanner) return;
+
+  if (!r.hasLanIp) {
+    el.setupBanner.className = 'setup-banner warn';
+    el.setupBannerTitle.textContent = '未检测到有效局域网 IP';
+    el.setupBannerDesc.textContent = '请确认本机已连接同一 Wi-Fi 或局域网网线，然后点击右上角「刷新」。';
+    el.btnBannerAction.textContent = '重新检测';
+    el.btnBannerAction.hidden = false;
+    el.btnBannerAction.onclick = () => {
+      api.refreshPeers();
+      refreshReadiness(false);
+    };
+    el.setupBanner.hidden = false;
+    return;
+  }
+
+  if (r.dismissedSetupTip) {
+    el.setupBanner.hidden = true;
+    return;
+  }
+
+  if (r.platform === 'win32' && r.windowsFirewallAllowed === false) {
+    el.setupBanner.className = 'setup-banner';
+    el.setupBannerTitle.textContent = '建议一键放行 Windows 防火墙';
+    el.setupBannerDesc.textContent = '检测到当前为便携版或尚未配置防火墙规则，点击右侧一键放行可获得最佳双向满速体验。';
+    el.btnBannerAction.textContent = '一键放行';
+    el.btnBannerAction.hidden = false;
+    el.btnBannerAction.onclick = async () => {
+      el.btnBannerAction.disabled = true;
+      const res = await api.allowWindowsFirewall();
+      el.btnBannerAction.disabled = false;
+      showToast(res.message, !res.ok);
+      await refreshReadiness(false);
+    };
+    el.setupBanner.hidden = false;
+    return;
+  }
+
+  if (r.platform === 'darwin') {
+    el.setupBanner.className = 'setup-banner';
+    el.setupBannerTitle.textContent = '首次在 Mac 使用提示';
+    el.setupBannerDesc.textContent = '若弹出「查找本地网络设备」请点允许；如左侧未发现 Windows 设备，可一键打开系统本地网络权限检查。';
+    el.btnBannerAction.textContent = '打开本地网络设置';
+    el.btnBannerAction.hidden = false;
+    el.btnBannerAction.onclick = () => api.openMacLocalNetworkSettings();
+    el.setupBanner.hidden = false;
+    return;
+  }
+
+  el.setupBanner.hidden = true;
+}
+
+function renderHealthModal(r) {
+  if (!r || !el.healthList) return;
+  const rows = [];
+
+  rows.push({
+    ok: r.hasLanIp,
+    title: '局域网 Wi-Fi / 有线网卡',
+    desc: r.hasLanIp
+      ? `正常 · 本机局域网地址 ${r.primaryIp}`
+      : '未检测到局域网 IP，请检查 Wi-Fi 是否连接或关闭全局 VPN 接管',
+    actionHtml: '',
+  });
+
+  rows.push({
+    ok: true,
+    title: '高速传输与发现服务',
+    desc: `正常监听中 · TCP ${r.transferPort} / UDP ${r.discoveryPort}（支持自动反向穿透）`,
+    actionHtml: '',
+  });
+
+  if (r.platform === 'win32') {
+    rows.push({
+      ok: Boolean(r.windowsFirewallAllowed),
+      title: 'Windows 防火墙放行规则',
+      desc: r.windowsFirewallAllowed
+        ? '已配置公用+专用网络放行规则（TCP 41235 / UDP 41234）'
+        : '尚未检测到放行规则（仍支持反向穿透，但放行后双向直连更稳更快）',
+      actionHtml: r.windowsFirewallAllowed
+        ? ''
+        : `<button class="btn-trust" id="btnHealthWinFw">一键放行</button>`,
+    });
+  } else if (r.platform === 'darwin') {
+    rows.push({
+      ok: true,
+      title: 'macOS 本地网络权限',
+      desc: '若无法探测同 Wi-Fi 的 Windows，请在「隐私与安全性 → 本地网络」确认已勾选 WarpDrop',
+      actionHtml: `<button class="btn-ghost-sm" id="btnHealthMacLn">打开系统设置</button>`,
+    });
+  }
+
+  el.healthList.innerHTML = rows
+    .map(
+      (item) => `
+      <div class="health-item">
+        <div class="health-left">
+          <span class="health-dot ${item.ok ? 'ok' : 'warn'}"></span>
+          <div class="health-info">
+            <strong>${escapeHtml(item.title)}</strong>
+            <span>${escapeHtml(item.desc)}</span>
+          </div>
+        </div>
+        ${item.actionHtml}
+      </div>
+    `
+    )
+    .join('');
+
+  const fwBtn = document.getElementById('btnHealthWinFw');
+  if (fwBtn) {
+    fwBtn.addEventListener('click', async () => {
+      fwBtn.disabled = true;
+      const res = await api.allowWindowsFirewall();
+      fwBtn.disabled = false;
+      showToast(res.message, !res.ok);
+      await refreshReadiness(true);
+    });
+  }
+  const macBtn = document.getElementById('btnHealthMacLn');
+  if (macBtn) {
+    macBtn.addEventListener('click', () => api.openMacLocalNetworkSettings());
+  }
+}
+
+el.btnBannerDismiss?.addEventListener('click', async () => {
+  el.setupBanner.hidden = true;
+  await api.updateSettings({ dismissedSetupTip: true });
+});
+
+el.btnHelp?.addEventListener('click', async () => {
+  openModal(el.helpModal);
+  await refreshReadiness(true);
+});
+
+el.btnRecheckHealth?.addEventListener('click', async () => {
+  await api.refreshPeers();
+  await refreshReadiness(true);
+  showToast('已完成局域网状态重新体检');
+});
+
 // ==================== Bootstrap ====================
 
 async function bootstrap() {
@@ -798,6 +965,7 @@ async function bootstrap() {
   renderLocalHeader();
   renderPeers();
   renderTransfers();
+  refreshReadiness(false);
 }
 
 bootstrap();
