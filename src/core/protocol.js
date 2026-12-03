@@ -7,6 +7,8 @@ const VERSION = 1;
 const ROLE_PROBE = 0x01;
 const ROLE_CONTROL = 0x02;
 const ROLE_DATA_LANE = 0x03;
+const ROLE_REVERSE_CONTROL = 0x04;
+const ROLE_REVERSE_DATA_LANE = 0x05;
 
 const FRAME_CHUNK = 0x10;
 const FRAME_LANE_DONE = 0x12;
@@ -14,6 +16,7 @@ const FRAME_LANE_DONE = 0x12;
 // [1B type][4B fileIndex][8B uint64 offset][4B payloadLen][4B crc32]
 const CHUNK_HEADER_SIZE = 21;
 const HANDSHAKE_SIZE = 6; // [4B WDRP][1B version][1B role]
+const REVERSE_CONTROL_AUTH_SIZE = 16; // [16B transferId hex/ascii]
 const DATA_LANE_AUTH_SIZE = 17; // [16B transferId hex/ascii][1B laneId]
 
 const MAX_CONTROL_MSG_BYTES = 64 * 1024 * 1024; // 64MB (handles 100k+ file folder manifests)
@@ -35,6 +38,14 @@ function buildHandshake(role) {
   buf[4] = VERSION;
   buf[5] = role;
   return buf;
+}
+
+function buildReverseControlAuth(transferId16) {
+  const idBuf = Buffer.from(transferId16, 'ascii');
+  if (idBuf.length !== 16) {
+    throw new Error(`transferId must be 16 ASCII chars, got ${idBuf.length}`);
+  }
+  return idBuf;
 }
 
 function buildDataLaneAuth(transferId16, laneId) {
@@ -151,10 +162,13 @@ module.exports = {
   ROLE_PROBE,
   ROLE_CONTROL,
   ROLE_DATA_LANE,
+  ROLE_REVERSE_CONTROL,
+  ROLE_REVERSE_DATA_LANE,
   FRAME_CHUNK,
   FRAME_LANE_DONE,
   CHUNK_HEADER_SIZE,
   HANDSHAKE_SIZE,
+  REVERSE_CONTROL_AUTH_SIZE,
   DATA_LANE_AUTH_SIZE,
   MAX_CONTROL_MSG_BYTES,
   MAX_CHUNK_PAYLOAD,
@@ -166,6 +180,7 @@ module.exports = {
   CHUNK_SIZE,
   SOCKET_HWM,
   buildHandshake,
+  buildReverseControlAuth,
   buildDataLaneAuth,
   buildChunkHeader,
   buildLaneDoneFrame,

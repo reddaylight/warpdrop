@@ -13,10 +13,13 @@ const {
   ROLE_PROBE,
   ROLE_CONTROL,
   ROLE_DATA_LANE,
+  ROLE_REVERSE_CONTROL,
+  ROLE_REVERSE_DATA_LANE,
   FRAME_CHUNK,
   FRAME_LANE_DONE,
   CHUNK_HEADER_SIZE,
   HANDSHAKE_SIZE,
+  REVERSE_CONTROL_AUTH_SIZE,
   DATA_LANE_AUTH_SIZE,
   MAX_CONTROL_MSG_BYTES,
   MAX_CHUNK_PAYLOAD,
@@ -26,6 +29,7 @@ const {
   CHUNK_SIZE,
   SOCKET_HWM,
   buildHandshake,
+  buildReverseControlAuth,
   buildDataLaneAuth,
   buildChunkHeader,
   buildLaneDoneFrame,
@@ -382,9 +386,13 @@ class TransferEngine extends EventEmitter {
     super();
     this.getLocalInfo = options.getLocalInfo;
     this.getSettings = options.getSettings;
+    this.requestReverseConnect = options.requestReverseConnect || null;
     this.port = options.port || DEFAULT_TRANSFER_PORT;
     this.server = null;
     this.transfers = new Map(); // transferId -> internal session
+    this.pendingReverseControl = new Map(); // transferId -> { resolve, reject, timer }
+    this.pendingReverseLanes = new Map();   // transferId -> { expected, sockets, resolve, reject, timer }
+    this.handledReverseControl = new Set(); // dedupe UDP retries on receiver
   }
 
   async start() {
@@ -462,6 +470,7 @@ class TransferEngine extends EventEmitter {
       avgSpeedBps: s.avgSpeedBps,
       etaSeconds: s.etaSeconds,
       lanes: s.lanes,
+      reverseMode: Boolean(s.reverseMode),
       savePath: s.savePath || null,
       revealPath: s.revealPath || null,
       error: s.error || null,
@@ -505,9 +514,13 @@ class TransferEngine extends EventEmitter {
       if (role === ROLE_PROBE) {
         this._handleProbeSocket(socket);
       } else if (role === ROLE_CONTROL) {
-        this._handleIncomingControl(socket, leftover);
+        this._handleIncomingControl(socket, leftover, null);
       } else if (role === ROLE_DATA_LANE) {
-        this._handleIncomingDataLane(socket, leftover);
+        this._handleIncomingDataLane(socket, leftover, null);
+      } else if (role === ROLE_REVERSE_CONTROL) {
+        this._handleIncomingReverseControl(socket, leftover);
+      } else if (role === ROLE_REVERSE_DATA_LANE) {
+        this._handleIncomingReverseDataLane(socket, leftover);
       } else {
         socket.destroy();
       }
@@ -524,9 +537,96 @@ class TransferEngine extends EventEmitter {
     socket.end(encodeControlMessage(info));
   }
 
+  // ==================== REVERSE-CONNECT FIREWALL TRAVERSAL ====================
+
+  _handleIncomingReverseControl(socket, leftover) {
+    const reader = new StreamReader();
+    if (leftover && leftover.length > 0) reader.push(leftover);
+
+    const timer = setTimeout(() => socket.destroy(), 8000);
+    const tryResolve = () => {
+      if (reader.length < REVERSE_CONTROL_AUTH_SIZE) return;
+      clearTimeout(timer);
+      socket.off('data', onData);
+      const transferId = reader.consume(REVERSE_CONTROL_AUTH_SIZE).toString('ascii');
+      const rem = reader.length > 0 ? reader.consume(reader.length) : null;
+      const waiter = this.pendingReverseControl.get(transferId);
+      if (!waiter) {
+        socket.destroy();
+        return;
+      }
+      clearTimeout(waiter.timer);
+      this.pendingReverseControl.delete(transferId);
+      waiter.resolve({ socket, leftover: rem });
+    };
+    const onData = (chunk) => {
+      reader.push(chunk);
+      tryResolve();
+    };
+    socket.on('data', onData);
+    socket.on('error', () => clearTimeout(timer));
+    if (reader.length > 0) tryResolve();
+  }
+
+  _handleIncomingReverseDataLane(socket, leftover) {
+    const reader = new StreamReader();
+    if (leftover && leftover.length > 0) reader.push(leftover);
+
+    const timer = setTimeout(() => socket.destroy(), 8000);
+    const tryResolve = () => {
+      if (reader.length < DATA_LANE_AUTH_SIZE) return;
+      clearTimeout(timer);
+      socket.off('data', onData);
+      const auth = reader.consume(DATA_LANE_AUTH_SIZE);
+      const transferId = auth.subarray(0, 16).toString('ascii');
+      const waiter = this.pendingReverseLanes.get(transferId);
+      if (!waiter) {
+        socket.destroy();
+        return;
+      }
+      waiter.sockets.push(socket);
+      if (waiter.sockets.length >= waiter.expected) {
+        if (waiter.timer) clearTimeout(waiter.timer);
+        this.pendingReverseLanes.delete(transferId);
+        waiter.resolve(waiter.sockets);
+      }
+    };
+    const onData = (chunk) => {
+      reader.push(chunk);
+      tryResolve();
+    };
+    socket.on('data', onData);
+    socket.on('error', () => clearTimeout(timer));
+    if (reader.length > 0) tryResolve();
+  }
+
+  /**
+   * Receiver-side handler invoked when a peer notifies us via UDP that its direct TCP connect
+   * was blocked (e.g. by Windows Defender Firewall). We open an outbound TCP control connection
+   * back to the sender so the transfer runs at full 6-lane speed without firewall changes!
+   */
+  async handleReverseConnectRequest({ transferId, host, port }) {
+    if (!transferId || !host || !port) return;
+    if (!/^[a-f0-9]{16}$/i.test(transferId)) return;
+    if (this.handledReverseControl.has(transferId) || this.transfers.has(transferId)) return;
+
+    this.handledReverseControl.add(transferId);
+    const cleanupTimer = setTimeout(() => this.handledReverseControl.delete(transferId), 30000);
+    if (cleanupTimer.unref) cleanupTimer.unref();
+
+    try {
+      const sock = await this._connectTcp(host, port, 5000);
+      sock.write(buildHandshake(ROLE_REVERSE_CONTROL));
+      sock.write(buildReverseControlAuth(transferId));
+      this._handleIncomingControl(sock, null, { host, port });
+    } catch {
+      this.handledReverseControl.delete(transferId);
+    }
+  }
+
   // ==================== RECEIVER CONTROL & DATA LANES ====================
 
-  _handleIncomingControl(socket, leftover) {
+  _handleIncomingControl(socket, leftover, reverseInfo = null) {
     let session = null;
 
     const cleanupFailure = async (errMsg) => {
@@ -605,6 +705,8 @@ class TransferEngine extends EventEmitter {
             avgSpeedBps: 0,
             etaSeconds: null,
             lanes: requestedLanes,
+            reverseInfo,
+            reverseMode: Boolean(reverseInfo),
             controlSocket: socket,
             dataSockets: new Set(),
             lanesDone: 0,
@@ -736,8 +838,33 @@ class TransferEngine extends EventEmitter {
           type: 'ACCEPT',
           transferId: session.id,
           lanes: session.lanes,
+          reverseData: Boolean(session.reverseInfo),
         })
       );
+
+      // In Reverse-Connect mode (e.g., Windows Firewall blocking inbound TCP),
+      // receiver proactively dials outbound parallel data lanes back to the sender!
+      if (session.reverseInfo) {
+        const { host, port } = session.reverseInfo;
+        Promise.all(
+          Array.from({ length: session.lanes }, async (_, laneId) => {
+            const sock = await this._connectTcp(host, port, 8000);
+            sock.write(buildHandshake(ROLE_REVERSE_DATA_LANE));
+            sock.write(buildDataLaneAuth(session.id, laneId));
+            this._handleIncomingDataLane(sock, null, session);
+          })
+        ).catch(async (err) => {
+          if (session.status === 'transferring') {
+            session.status = 'error';
+            session.error = `反向建立传输通道失败: ${err.message}`;
+            session.speedBps = 0;
+            this._stopProgressTimer(session);
+            this._closeSessionSockets(session);
+            await session.writePool.closeAll().catch(() => {});
+            this._emitTransfer(session);
+          }
+        });
+      }
       return true;
     } catch (err) {
       session.status = 'error';
@@ -769,16 +896,19 @@ class TransferEngine extends EventEmitter {
     return true;
   }
 
-  _handleIncomingDataLane(socket, leftover) {
+  _handleIncomingDataLane(socket, leftover, preAuthSession = null) {
     const reader = new StreamReader();
     if (leftover && leftover.length > 0) reader.push(leftover);
 
-    let session = null;
-    let authenticated = false;
+    let session = preAuthSession || null;
+    let authenticated = Boolean(preAuthSession);
+    if (preAuthSession) {
+      preAuthSession.dataSockets.add(socket);
+    }
     let pumping = false;
     let laneFinished = false;
     let socketClosed = false;
-    let neededBytes = DATA_LANE_AUTH_SIZE;
+    let neededBytes = authenticated ? CHUNK_HEADER_SIZE : DATA_LANE_AUTH_SIZE;
     const PAUSE_THRESHOLD = 4 * 1024 * 1024;
     const RESUME_THRESHOLD = 2 * 1024 * 1024;
 
@@ -995,9 +1125,12 @@ class TransferEngine extends EventEmitter {
         name: peer.name,
         platform: peer.platform,
         ip: peer.ip,
+        ips: Array.isArray(peer.ips) ? peer.ips : [peer.ip],
         port: peer.port,
+        discoveryPort: peer.discoveryPort,
       },
       status: 'scanning',
+      reverseMode: false,
       title: '正在扫描文件...',
       topLevelNames: [],
       totalFiles: 0,
@@ -1108,8 +1241,57 @@ class TransferEngine extends EventEmitter {
     session.status = 'waiting_accept';
     this._emitTransfer(session);
 
-    // 2. Open Control TCP channel & send OFFER
-    const controlSocket = await this._connectTcp(session.peer.ip, session.peer.port, 8000);
+    // 2. Open Control TCP channel:
+    //    First try direct TCP across advertised IPs; if blocked (e.g. Windows Firewall inbound block),
+    //    automatically trigger UDP Reverse-Connect so the peer dials back outbound!
+    let controlSocket = null;
+    let controlLeftover = null;
+    let directError = null;
+    let activeDirectIp = session.peer.ip;
+
+    const candidateIps = Array.from(
+      new Set([session.peer.ip, ...(session.peer.ips || [])].filter(Boolean))
+    );
+
+    for (let i = 0; i < candidateIps.length; i++) {
+      const candidateIp = candidateIps[i];
+      if (session.aborted) return;
+      try {
+        controlSocket = await this._connectTcp(candidateIp, session.peer.port, i === 0 ? 2200 : 1200);
+        activeDirectIp = candidateIp;
+        session.peer.ip = candidateIp;
+        break;
+      } catch (err) {
+        if (!directError) directError = err;
+      }
+    }
+
+    if (!controlSocket && !session.aborted && typeof this.requestReverseConnect === 'function') {
+      try {
+        const revResult = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            this.pendingReverseControl.delete(session.id);
+            reject(new Error('反向穿透超时'));
+          }, 6500);
+          this.pendingReverseControl.set(session.id, { resolve, reject, timer });
+          this.requestReverseConnect(session.peer, session.id);
+        });
+        controlSocket = revResult.socket;
+        controlLeftover = revResult.leftover;
+        session.reverseMode = true;
+        this._emitTransfer(session);
+      } catch {
+        const hostHint = `${session.peer.ip}:${session.peer.port}`;
+        throw new Error(
+          `连接 ${hostHint} 超时（请确认对端已打开 WarpDrop，或在 Windows 放行 TCP 41235 / 升级对端至 v1.1+ 支持反向穿透）`
+        );
+      }
+    }
+
+    if (!controlSocket) {
+      throw directError || new Error(`无法连接到 ${session.peer.ip}:${session.peer.port}`);
+    }
+
     if (session.aborted) {
       controlSocket.destroy();
       return;
@@ -1132,18 +1314,47 @@ class TransferEngine extends EventEmitter {
     });
     completePromise.catch(() => {});
 
+    // Pre-register reverse data lane collector BEFORE sending OFFER so fast reverse connections
+    // arriving right after ACCEPT never race!
+    let reverseLanesPromise = null;
+    if (session.reverseMode) {
+      reverseLanesPromise = new Promise((resolve, reject) => {
+        this.pendingReverseLanes.set(session.id, {
+          expected: effectiveLanes,
+          sockets: [],
+          resolve,
+          reject,
+          timer: null,
+        });
+      });
+      reverseLanesPromise.catch(() => {});
+    }
+
+    const cleanupReverseWaiters = () => {
+      const rw = this.pendingReverseLanes.get(session.id);
+      if (rw) {
+        if (rw.timer) clearTimeout(rw.timer);
+        this.pendingReverseLanes.delete(session.id);
+        for (const s of rw.sockets) {
+          try { s.destroy(); } catch { /* ignore */ }
+        }
+      }
+    };
+
     attachControlReader(
       controlSocket,
-      null,
+      controlLeftover,
       (msg) => {
         if (!msg) return;
         if (msg.type === 'ACCEPT') {
           resolveAccept(msg);
         } else if (msg.type === 'REJECT') {
+          cleanupReverseWaiters();
           session.status = 'rejected';
           this._emitTransfer(session);
           rejectAccept(new Error(msg.reason || '对方拒绝了接收'));
         } else if (msg.type === 'CANCEL') {
+          cleanupReverseWaiters();
           session.aborted = true;
           session.status = 'cancelled';
           this._emitTransfer(session);
@@ -1155,12 +1366,14 @@ class TransferEngine extends EventEmitter {
         }
       },
       (err) => {
+        cleanupReverseWaiters();
         rejectAccept(err);
         rejectComplete(err);
       }
     );
 
     controlSocket.on('error', (err) => {
+      cleanupReverseWaiters();
       rejectAccept(err);
       rejectComplete(err);
     });
@@ -1172,7 +1385,9 @@ class TransferEngine extends EventEmitter {
     });
 
     const localInfo = this.getLocalInfo();
-    controlSocket.write(buildHandshake(ROLE_CONTROL));
+    if (!session.reverseMode) {
+      controlSocket.write(buildHandshake(ROLE_CONTROL));
+    }
     controlSocket.write(
       encodeControlMessage({
         type: 'OFFER',
@@ -1200,7 +1415,10 @@ class TransferEngine extends EventEmitter {
     );
 
     const acceptMsg = await acceptPromise;
-    if (session.aborted) return;
+    if (session.aborted) {
+      cleanupReverseWaiters();
+      return;
+    }
 
     const negotiatedLanes = Math.max(1, Math.min(effectiveLanes, Number(acceptMsg.lanes) || effectiveLanes));
     session.lanes = negotiatedLanes;
@@ -1210,16 +1428,37 @@ class TransferEngine extends EventEmitter {
     this._startProgressTimer(session);
     this._emitTransfer(session);
 
-    // 3. Connect parallel data lanes simultaneously
-    const laneSockets = await Promise.all(
-      Array.from({ length: negotiatedLanes }, async (_, laneId) => {
-        const sock = await this._connectTcp(session.peer.ip, session.peer.port, 8000);
+    // 3. Establish parallel data lanes (either direct outbound OR reverse inbound!)
+    let laneSockets;
+    if (session.reverseMode) {
+      const waiter = this.pendingReverseLanes.get(session.id);
+      if (waiter) {
+        waiter.expected = negotiatedLanes;
+        if (waiter.sockets.length >= waiter.expected) {
+          this.pendingReverseLanes.delete(session.id);
+          waiter.resolve(waiter.sockets);
+        } else {
+          waiter.timer = setTimeout(() => {
+            cleanupReverseWaiters();
+            waiter.reject(new Error('等待对端反向建立数据通道超时'));
+          }, 12000);
+        }
+      }
+      laneSockets = await reverseLanesPromise;
+      for (const sock of laneSockets) {
         session.dataSockets.add(sock);
-        sock.write(buildHandshake(ROLE_DATA_LANE));
-        sock.write(buildDataLaneAuth(session.id, laneId));
-        return sock;
-      })
-    );
+      }
+    } else {
+      laneSockets = await Promise.all(
+        Array.from({ length: negotiatedLanes }, async (_, laneId) => {
+          const sock = await this._connectTcp(activeDirectIp, session.peer.port, 8000);
+          session.dataSockets.add(sock);
+          sock.write(buildHandshake(ROLE_DATA_LANE));
+          sock.write(buildDataLaneAuth(session.id, laneId));
+          return sock;
+        })
+      );
+    }
 
     if (session.aborted) {
       this._closeSessionSockets(session);

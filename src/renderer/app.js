@@ -53,6 +53,8 @@ const el = {
   settingMinimizeTray: document.getElementById('settingMinimizeTray'),
   trustedCountLabel: document.getElementById('trustedCountLabel'),
   btnClearTrusted: document.getElementById('btnClearTrusted'),
+  winFirewallRow: document.getElementById('winFirewallRow'),
+  btnAllowFirewall: document.getElementById('btnAllowFirewall'),
   btnSaveSettings: document.getElementById('btnSaveSettings'),
   toastContainer: document.getElementById('toastContainer'),
 };
@@ -346,13 +348,14 @@ function renderTransfers() {
     }
 
     let statsRight = '';
+    const revTag = t.reverseMode ? ' · 反向穿透' : '';
     if (t.status === 'transferring') {
       const eta = formatEta(t.etaSeconds);
-      statsRight = `${pct}% · ${t.lanes} 通道${eta ? ` · ${eta}` : ''}`;
+      statsRight = `${pct}% · ${t.lanes} 通道${revTag}${eta ? ` · ${eta}` : ''}`;
     } else if (t.status === 'completed') {
-      statsRight = `均速 ${formatSpeed(t.avgSpeedBps)} · 用时 ${formatDuration(t.elapsedMs)}`;
+      statsRight = `均速 ${formatSpeed(t.avgSpeedBps)} · 用时 ${formatDuration(t.elapsedMs)}${revTag}`;
     } else if (t.status === 'waiting_accept') {
-      statsRight = `已发起请求`;
+      statsRight = t.reverseMode ? '反向穿透已建连 · 等待确认' : '已发起请求';
     }
 
     const barClass =
@@ -634,6 +637,21 @@ el.btnClearTrusted.addEventListener('click', async () => {
   syncSettingsForm();
   showToast('已清空信任设备列表');
 });
+
+if (api.platform === 'win32' && el.winFirewallRow) {
+  el.winFirewallRow.hidden = false;
+  el.btnAllowFirewall?.addEventListener('click', async () => {
+    el.btnAllowFirewall.disabled = true;
+    try {
+      const res = await api.allowWindowsFirewall();
+      showToast(res.message, !res.ok);
+    } catch (err) {
+      showToast(err.message || '执行失败', true);
+    } finally {
+      el.btnAllowFirewall.disabled = false;
+    }
+  });
+}
 
 el.btnSaveSettings.addEventListener('click', async () => {
   const res = await api.updateSettings({

@@ -1,7 +1,7 @@
 {
   "name": "warpdrop",
   "productName": "WarpDrop",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "High-speed cross-platform LAN file and folder transfer app for macOS and Windows",
   "main": "src/main/main.js",
   "scripts": {

@@ -5,6 +5,14 @@ All notable changes to **WarpDrop** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-03
+
+### Added
+- **自动反向穿透（Reverse-Connect）绕过 Windows 防火墙入站拦截**：当发送端直连目标设备的 TCP `41235` 端口超时（常见于 Windows 公用网络防火墙拦截或便携版路径变化）时，自动通过已联通的 UDP 通道触发接收端主动发起 **6 条出站并行 TCP 反向连接**，无需手动配置防火墙即可满速传输。
+- **多网卡 IP 自动回退探测**：发送前自动依次尝试对端通告的多个局域网 IP，显著提升双网卡/多网段环境下的直连成功率。
+- **Windows 设置页内置「一键放行防火墙」按钮**：在 Windows 端设置里一键为 TCP `41235` 和 UDP `41234` 添加公用+专用网络放行规则。
+- **传输卡片新增「反向穿透」状态标识**与更清晰的防火墙排查错误提示。
+
 ## [1.0.0] - 2026-12-03
 
 ### Added

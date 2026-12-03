@@ -5,6 +5,7 @@ process.env.UV_THREADPOOL_SIZE = '16';
 
 const path = require('path');
 const fs = require('fs');
+const { execFile } = require('child_process');
 const {
   app,
   BrowserWindow,
@@ -209,11 +210,16 @@ async function initCoreServices() {
     port: DEFAULT_TRANSFER_PORT,
     getLocalInfo: () => discovery.getLocalInfo(),
     getSettings: () => store.getAll(),
+    requestReverseConnect: (peer, transferId) => discovery.sendReverseConnectRequest(peer, transferId),
   });
 
   const boundPort = await transferEngine.start();
   discovery.updateTransferPort(boundPort);
   await discovery.start();
+
+  discovery.on('reverse-connect-request', (req) => {
+    transferEngine.handleReverseConnectRequest(req);
+  });
 
   discovery.on('peers-changed', (peers) => {
     sendToRenderer('peers:changed', peers);
@@ -390,6 +396,25 @@ function registerIpcHandlers() {
   ipcMain.handle('clipboard:write', (_event, text) => {
     clipboard.writeText(String(text || ''));
     return true;
+  });
+
+  ipcMain.handle('system:allow-windows-firewall', async () => {
+    if (process.platform !== 'win32') {
+      return { ok: false, message: '仅 Windows 系统需要放行防火墙规则' };
+    }
+    const tcpPort = transferEngine?.port || DEFAULT_TRANSFER_PORT;
+    const psCmd =
+      `Start-Process netsh -Verb RunAs -Wait -ArgumentList 'advfirewall firewall add rule name="WarpDrop TCP" dir=in action=allow protocol=TCP localport=${tcpPort} profile=any'; ` +
+      `Start-Process netsh -Verb RunAs -Wait -ArgumentList 'advfirewall firewall add rule name="WarpDrop UDP" dir=in action=allow protocol=UDP localport=41234 profile=any'`;
+    return await new Promise((resolve) => {
+      execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psCmd], (err) => {
+        if (err) {
+          resolve({ ok: false, message: '未获取管理员授权或已取消，可手动在管理员终端执行放行命令' });
+        } else {
+          resolve({ ok: true, message: `已为 TCP ${tcpPort} 和 UDP 41234 添加 Windows 防火墙放行规则` });
+        }
+      });
+    });
   });
 }
 

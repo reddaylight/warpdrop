@@ -241,6 +241,14 @@
           </div>
           <button class="btn-ghost-sm" id="btnClearTrusted">清空</button>
         </div>
+
+        <div class="toggle-row" id="winFirewallRow" hidden>
+          <div>
+            <strong>Windows 防火墙快速放行</strong>
+            <span>为 TCP 41235 / UDP 41234 添加公用+专用网络放行规则（需管理员确认）</span>
+          </div>
+          <button class="btn-ghost-sm" id="btnAllowFirewall">一键放行</button>
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn-primary" id="btnSaveSettings">保存设置</button>

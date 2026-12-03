@@ -33,6 +33,7 @@ class DiscoveryService extends EventEmitter {
     this.peers = new Map(); // id -> peer object
     this.manualTargets = new Map(); // "ip:port" -> { host, port }
     this.joinedMulticastIfaces = new Set();
+    this.pendingReversePeers = new Map(); // peerId/ip -> { transferId, expiresAt }
 
     this._heartbeatTimer = null;
     this._sweepTimer = null;
@@ -205,6 +206,54 @@ class DiscoveryService extends EventEmitter {
     }
   }
 
+  /**
+   * Sends a UDP reverse-connect trigger to a peer whose inbound TCP port may be blocked by a firewall.
+   * The peer then opens an outbound TCP connection back to our listening transferPort.
+   */
+  sendReverseConnectRequest(peerOrIp, transferId) {
+    if (!this.socket || !this._started || !peerOrIp) return;
+    const peer = typeof peerOrIp === 'string' ? { ip: peerOrIp } : peerOrIp;
+    const targetIp = peer.ip;
+    const targetPort = peer.discoveryPort || this.discoveryPort;
+    if (!targetIp) return;
+
+    const info = this.getLocalInfo();
+    const packet = Buffer.from(
+      JSON.stringify({
+        magic: BEACON_MAGIC,
+        type: 'REV_CONNECT',
+        id: info.id,
+        transferId,
+        requesterPort: info.port,
+        requesterIps: info.ips,
+        ts: Date.now(),
+      }),
+      'utf8'
+    );
+
+    // Also cache briefly so if the peer sends a HELLO heartbeat under a strict stateful firewall,
+    // we immediately reply with REV_CONNECT inside its outbound reply hole.
+    const key = peer.id || targetIp;
+    this.pendingReversePeers.set(key, { packet, expiresAt: Date.now() + 8000 });
+
+    const sendOnce = () => {
+      if (!this.socket || !this._started) return;
+      try {
+        this.socket.send(packet, 0, packet.length, targetPort, targetIp, () => {});
+        if (targetPort !== this.discoveryPort) {
+          this.socket.send(packet, 0, packet.length, this.discoveryPort, targetIp, () => {});
+        }
+      } catch {
+        // ignore transient errors
+      }
+    };
+    sendOnce();
+    const t1 = setTimeout(sendOnce, 300);
+    const t2 = setTimeout(sendOnce, 800);
+    if (t1.unref) t1.unref();
+    if (t2.unref) t2.unref();
+  }
+
   refresh() {
     if (!this._started) return;
     this._joinMulticastGroups();
@@ -235,6 +284,20 @@ class DiscoveryService extends EventEmitter {
       return;
     }
 
+    if (data.type === 'REV_CONNECT') {
+      if (data.transferId && data.requesterPort) {
+        const localIfaces = getLocalInterfaces();
+        const requesterIp = pickBestPeerIp(data.requesterIps, rinfo.address, localIfaces);
+        this.emit('reverse-connect-request', {
+          transferId: String(data.transferId),
+          requesterId: String(data.id),
+          host: requesterIp,
+          port: Number(data.requesterPort),
+        });
+      }
+      return;
+    }
+
     if (data.type !== 'HELLO' && data.type !== 'REPLY') return;
 
     const localIfaces = getLocalInterfaces();
@@ -250,6 +313,7 @@ class DiscoveryService extends EventEmitter {
       ip: bestIp,
       ips: Array.isArray(data.ips) ? data.ips : [bestIp],
       port: Number(data.port) || DEFAULT_TRANSFER_PORT,
+      discoveryPort: rinfo.port || this.discoveryPort,
       version: String(data.version || '1.0.0'),
       lastSeen: now,
       source: existing?.source === 'manual' ? 'manual' : 'lan',
@@ -272,6 +336,20 @@ class DiscoveryService extends EventEmitter {
         this.socket.send(reply, 0, reply.length, rinfo.port || this.discoveryPort, rinfo.address, () => {});
       } catch {
         // ignore
+      }
+      // If a reverse-connect transfer is waiting on this peer, echo REV_CONNECT inside its reply hole
+      const pending = this.pendingReversePeers.get(peer.id) || this.pendingReversePeers.get(rinfo.address);
+      if (pending) {
+        if (Date.now() < pending.expiresAt) {
+          try {
+            this.socket.send(pending.packet, 0, pending.packet.length, rinfo.port || this.discoveryPort, rinfo.address, () => {});
+          } catch {
+            // ignore
+          }
+        } else {
+          this.pendingReversePeers.delete(peer.id);
+          this.pendingReversePeers.delete(rinfo.address);
+        }
       }
     }
 
