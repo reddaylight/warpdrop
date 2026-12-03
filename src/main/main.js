@@ -222,9 +222,18 @@ async function initCoreServices() {
   });
 
   discovery.on('peers-changed', (peers) => {
+    transferEngine.syncPeerSignals(peers);
     sendToRenderer('peers:changed', peers);
     updateTrayMenu();
   });
+
+  // Periodically heal persistent TCP signal channels if network interfaces change
+  const signalHealTimer = setInterval(() => {
+    if (discovery && transferEngine) {
+      transferEngine.syncPeerSignals(discovery.getPeers());
+    }
+  }, 8000);
+  if (signalHealTimer.unref) signalHealTimer.unref();
 
   transferEngine.on('transfer-update', (t) => {
     sendToRenderer('transfer:update', t);

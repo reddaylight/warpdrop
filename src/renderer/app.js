@@ -283,6 +283,60 @@ function renderDropzoneState() {
   }
 }
 
+function buildTransferRightHtml(t, isSend) {
+  if (t.status === 'transferring') {
+    return `
+      <span class="speed-readout ${isSend ? 'send' : 'receive'}">${formatSpeed(t.speedBps)}</span>
+      <button class="btn-danger-ghost" data-cancel="${escapeHtml(t.id)}">取消</button>
+    `;
+  }
+  if (t.status === 'scanning') {
+    return `
+      <span class="status-pill waiting">正在扫描目录</span>
+      <button class="btn-danger-ghost" data-cancel="${escapeHtml(t.id)}">取消</button>
+    `;
+  }
+  if (t.status === 'waiting_accept') {
+    return `
+      <span class="status-pill waiting">等待对方确认</span>
+      <button class="btn-danger-ghost" data-cancel="${escapeHtml(t.id)}">取消</button>
+    `;
+  }
+  if (t.status === 'completed') {
+    const openBtn = !isSend
+      ? `<button class="btn-ghost-sm" data-reveal="${escapeHtml(t.revealPath || t.savePath || '')}">打开位置</button>`
+      : '';
+    return `
+      <span class="status-pill completed">已完成${t.verified ? ' · CRC32✓' : ''}</span>
+      ${openBtn}
+    `;
+  }
+  if (t.status === 'rejected') return `<span class="status-pill rejected">已拒绝</span>`;
+  if (t.status === 'cancelled') return `<span class="status-pill cancelled">已取消</span>`;
+  return `<span class="status-pill error">传输失败</span>`;
+}
+
+function buildTransferStats(t, pct) {
+  let statsLeft = `${formatBytes(t.bytesDone)} / ${formatBytes(t.totalBytes)}`;
+  if (t.totalFiles > 1) {
+    statsLeft += ` · ${t.filesDone} / ${t.totalFiles} 个文件`;
+  }
+
+  let statsRight = '';
+  const revTag = t.reverseMode ? ' · 反向穿透' : '';
+  if (t.status === 'transferring') {
+    const eta = formatEta(t.etaSeconds);
+    statsRight = `${pct}% · ${t.lanes} 通道${revTag}${eta ? ` · ${eta}` : ''}`;
+  } else if (t.status === 'completed') {
+    statsRight = `均速 ${formatSpeed(t.avgSpeedBps)} · 用时 ${formatDuration(t.elapsedMs)}${revTag}`;
+  } else if (t.status === 'waiting_accept') {
+    statsRight = t.reverseMode ? '反向穿透已建连 · 等待确认' : '已发起请求';
+  } else if (t.status === 'cancelled') {
+    statsRight = t.cleanedUp ? '已取消 · 已删除未完成文件' : '已取消';
+  }
+  return { statsLeft, statsRight };
+}
+
 function renderTransfers() {
   const list = Array.from(state.transfers.values()).sort((a, b) => b.createdAt - a.createdAt);
 
@@ -299,94 +353,114 @@ function renderTransfers() {
     return;
   }
 
-  el.transferList.innerHTML = '';
-  for (const t of visible) {
-    const card = document.createElement('div');
-    const isActive = t.status === 'transferring' || t.status === 'scanning' || t.status === 'waiting_accept';
-    card.className = `transfer-card${isActive ? ' active' : ''}`;
+  const emptyEl = el.transferList.querySelector('.empty-transfers');
+  if (emptyEl) emptyEl.remove();
 
-    const isSend = t.direction === 'send';
-    const pct = Math.round((t.progress || 0) * 100);
-    const dirArrow = isSend ? '↑' : '↓';
-    const peerPrefix = isSend ? '发送给' : '接收自';
+  // Map existing DOM cards by transfer id so we update progress IN-PLACE without destroying Cancel buttons mid-click!
+  const existingCards = new Map();
+  el.transferList.querySelectorAll('.transfer-card[data-transfer-id]').forEach((node) => {
+    existingCards.set(node.dataset.transferId, node);
+  });
 
-    let rightHtml = '';
-    if (t.status === 'transferring') {
-      rightHtml = `
-        <span class="speed-readout ${isSend ? 'send' : 'receive'}">${formatSpeed(t.speedBps)}</span>
-        <button class="btn-danger-ghost" data-cancel="${escapeHtml(t.id)}">取消</button>
-      `;
-    } else if (t.status === 'scanning') {
-      rightHtml = `
-        <span class="status-pill waiting">正在扫描目录</span>
-        <button class="btn-danger-ghost" data-cancel="${escapeHtml(t.id)}">取消</button>
-      `;
-    } else if (t.status === 'waiting_accept') {
-      rightHtml = `
-        <span class="status-pill waiting">等待对方确认</span>
-        <button class="btn-danger-ghost" data-cancel="${escapeHtml(t.id)}">取消</button>
-      `;
-    } else if (t.status === 'completed') {
-      const openBtn = !isSend
-        ? `<button class="btn-ghost-sm" data-reveal="${escapeHtml(t.revealPath || t.savePath || '')}">打开位置</button>`
-        : '';
-      rightHtml = `
-        <span class="status-pill completed">已完成${t.verified ? ' · CRC32✓' : ''}</span>
-        ${openBtn}
-      `;
-    } else if (t.status === 'rejected') {
-      rightHtml = `<span class="status-pill rejected">已拒绝</span>`;
-    } else if (t.status === 'cancelled') {
-      rightHtml = `<span class="status-pill cancelled">已取消</span>`;
-    } else {
-      rightHtml = `<span class="status-pill error">传输失败</span>`;
+  const visibleIds = new Set(visible.map((t) => t.id));
+  for (const [id, node] of existingCards.entries()) {
+    if (!visibleIds.has(id)) {
+      node.remove();
+      existingCards.delete(id);
     }
-
-    let statsLeft = `${formatBytes(t.bytesDone)} / ${formatBytes(t.totalBytes)}`;
-    if (t.totalFiles > 1) {
-      statsLeft += ` · ${t.filesDone} / ${t.totalFiles} 个文件`;
-    }
-
-    let statsRight = '';
-    const revTag = t.reverseMode ? ' · 反向穿透' : '';
-    if (t.status === 'transferring') {
-      const eta = formatEta(t.etaSeconds);
-      statsRight = `${pct}% · ${t.lanes} 通道${revTag}${eta ? ` · ${eta}` : ''}`;
-    } else if (t.status === 'completed') {
-      statsRight = `均速 ${formatSpeed(t.avgSpeedBps)} · 用时 ${formatDuration(t.elapsedMs)}${revTag}`;
-    } else if (t.status === 'waiting_accept') {
-      statsRight = t.reverseMode ? '反向穿透已建连 · 等待确认' : '已发起请求';
-    }
-
-    const barClass =
-      t.status === 'completed' ? 'completed' : isSend ? 'send' : 'receive';
-
-    card.innerHTML = `
-      <div class="transfer-top">
-        <div class="transfer-left">
-          <div class="dir-badge ${isSend ? 'send' : 'receive'}">${dirArrow}</div>
-          <div class="transfer-title-wrap">
-            <div class="transfer-title" title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</div>
-            <div class="transfer-peer">${peerPrefix} ${escapeHtml(t.peer?.name || '未知设备')} (${escapeHtml(t.peer?.ip || '')})</div>
-          </div>
-        </div>
-        <div class="transfer-right">${rightHtml}</div>
-      </div>
-      <div class="progress-track">
-        <div class="progress-bar ${barClass}" style="width: ${t.status === 'completed' ? 100 : pct}%"></div>
-      </div>
-      <div class="transfer-stats">
-        <span>${escapeHtml(statsLeft)}</span>
-        <span>${escapeHtml(statsRight)}</span>
-      </div>
-      ${t.error ? `<div class="transfer-error-text">原因：${escapeHtml(t.error)}</div>` : ''}
-    `;
-
-    el.transferList.appendChild(card);
   }
+
+  visible.forEach((t, idx) => {
+    const isSend = t.direction === 'send';
+    const isActive = t.status === 'transferring' || t.status === 'scanning' || t.status === 'waiting_accept';
+    const pct = Math.round((t.progress || 0) * 100);
+    const barClass = t.status === 'completed' ? 'completed' : isSend ? 'send' : 'receive';
+    const { statsLeft, statsRight } = buildTransferStats(t, pct);
+
+    let card = existingCards.get(t.id);
+    if (!card) {
+      card = document.createElement('div');
+      card.dataset.transferId = t.id;
+      card.dataset.status = t.status;
+      card.className = `transfer-card${isActive ? ' active' : ''}`;
+      const dirArrow = isSend ? '↑' : '↓';
+      const peerPrefix = isSend ? '发送给' : '接收自';
+
+      card.innerHTML = `
+        <div class="transfer-top">
+          <div class="transfer-left">
+            <div class="dir-badge ${isSend ? 'send' : 'receive'}">${dirArrow}</div>
+            <div class="transfer-title-wrap">
+              <div class="transfer-title" title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</div>
+              <div class="transfer-peer">${peerPrefix} ${escapeHtml(t.peer?.name || '未知设备')} (${escapeHtml(t.peer?.ip || '')})</div>
+            </div>
+          </div>
+          <div class="transfer-right">${buildTransferRightHtml(t, isSend)}</div>
+        </div>
+        <div class="progress-track">
+          <div class="progress-bar ${barClass}" style="width: ${t.status === 'completed' ? 100 : pct}%"></div>
+        </div>
+        <div class="transfer-stats">
+          <span class="stats-left">${escapeHtml(statsLeft)}</span>
+          <span class="stats-right">${escapeHtml(statsRight)}</span>
+        </div>
+        <div class="transfer-error-text" ${t.error ? '' : 'hidden'}>${t.error ? `原因：${escapeHtml(t.error)}` : ''}</div>
+      `;
+    } else {
+      // In-place surgical patch — preserves button DOM nodes so clicks NEVER get swallowed by 120ms ticks!
+      card.className = `transfer-card${isActive ? ' active' : ''}`;
+      const titleEl = card.querySelector('.transfer-title');
+      if (titleEl && titleEl.textContent !== t.title) {
+        titleEl.textContent = t.title;
+        titleEl.title = t.title;
+      }
+
+      if (card.dataset.status !== t.status) {
+        card.dataset.status = t.status;
+        const rightEl = card.querySelector('.transfer-right');
+        if (rightEl) rightEl.innerHTML = buildTransferRightHtml(t, isSend);
+      } else if (t.status === 'transferring') {
+        const speedEl = card.querySelector('.speed-readout');
+        if (speedEl) speedEl.textContent = formatSpeed(t.speedBps);
+      }
+
+      const barEl = card.querySelector('.progress-bar');
+      if (barEl) {
+        barEl.className = `progress-bar ${barClass}`;
+        barEl.style.width = `${t.status === 'completed' ? 100 : pct}%`;
+      }
+
+      const sl = card.querySelector('.stats-left');
+      const sr = card.querySelector('.stats-right');
+      if (sl) sl.textContent = statsLeft;
+      if (sr) sr.textContent = statsRight;
+
+      const errEl = card.querySelector('.transfer-error-text');
+      if (errEl) {
+        if (t.error) {
+          errEl.hidden = false;
+          errEl.textContent = `原因：${t.error}`;
+        } else {
+          errEl.hidden = true;
+          errEl.textContent = '';
+        }
+      }
+    }
+
+    // Keep descending createdAt ordering without detaching node if already in right position
+    const currentAtIdx = el.transferList.children[idx];
+    if (currentAtIdx !== card) {
+      el.transferList.insertBefore(card, currentAtIdx || null);
+    }
+  });
 }
 
+let lastOfferSignature = '';
 function renderPendingOffers(offers) {
+  const sig = offers.map((o) => `${o.id}:${o.totalFiles}:${o.totalBytes}`).join('|');
+  if (sig === lastOfferSignature) return;
+  lastOfferSignature = sig;
+
   el.offersStack.innerHTML = '';
   for (const offer of offers) {
     const card = document.createElement('div');
@@ -488,7 +562,9 @@ el.btnOpenSaveDir.addEventListener('click', () => {
 // Transfer actions via event delegation
 el.transferList.addEventListener('click', async (e) => {
   const cancelBtn = e.target.closest('[data-cancel]');
-  if (cancelBtn) {
+  if (cancelBtn && !cancelBtn.disabled) {
+    cancelBtn.disabled = true;
+    cancelBtn.textContent = '取消中...';
     await api.cancelTransfer(cancelBtn.dataset.cancel);
     return;
   }

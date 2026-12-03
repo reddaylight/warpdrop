@@ -223,6 +223,7 @@ class DiscoveryService extends EventEmitter {
         magic: BEACON_MAGIC,
         type: 'REV_CONNECT',
         id: info.id,
+        targetId: peer.id || '',
         transferId,
         requesterPort: info.port,
         requesterIps: info.ips,
@@ -236,15 +237,24 @@ class DiscoveryService extends EventEmitter {
     const key = peer.id || targetIp;
     this.pendingReversePeers.set(key, { packet, expiresAt: Date.now() + 8000 });
 
+    // Send over unicast + directed subnet broadcast + global broadcast + multicast
+    // so whichever UDP path the peer originally used to discover us delivers REV_CONNECT too!
+    const targets = new Set([targetIp, '255.255.255.255', MULTICAST_ADDR]);
+    for (const iface of getLocalInterfaces()) {
+      if (iface.broadcast) targets.add(iface.broadcast);
+    }
+
     const sendOnce = () => {
       if (!this.socket || !this._started) return;
-      try {
-        this.socket.send(packet, 0, packet.length, targetPort, targetIp, () => {});
-        if (targetPort !== this.discoveryPort) {
-          this.socket.send(packet, 0, packet.length, this.discoveryPort, targetIp, () => {});
+      for (const addr of targets) {
+        try {
+          this.socket.send(packet, 0, packet.length, this.discoveryPort, addr, () => {});
+          if (addr === targetIp && targetPort !== this.discoveryPort) {
+            this.socket.send(packet, 0, packet.length, targetPort, addr, () => {});
+          }
+        } catch {
+          // ignore transient errors
         }
-      } catch {
-        // ignore transient errors
       }
     };
     sendOnce();
@@ -285,6 +295,7 @@ class DiscoveryService extends EventEmitter {
     }
 
     if (data.type === 'REV_CONNECT') {
+      if (data.targetId && data.targetId !== this.id) return;
       if (data.transferId && data.requesterPort) {
         const localIfaces = getLocalInterfaces();
         const requesterIp = pickBestPeerIp(data.requesterIps, rinfo.address, localIfaces);

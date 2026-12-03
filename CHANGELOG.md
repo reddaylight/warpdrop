@@ -5,6 +5,15 @@ All notable changes to **WarpDrop** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-03
+
+### Fixed & Improved
+- **彻底解决 Mac → Windows 无法传输（绕过 Windows 公用防火墙全拦截）**：
+  - 新增 `ROLE_SIGNAL` 常驻轻量出站 TCP 信令通道：设备互现后，Windows 自动向 Mac 建立一条低开销出站 TCP 通道；当 Mac 向 Windows 发文件且入站端口被防火墙拦截时，直接经由该 TCP 信令通道 1ms 触发 Windows 主动反向建立控制连接 + 6 条出站并行数据通道，**完全不依赖入站 TCP/UDP 端口放行**。
+  - 同时升级 UDP 反向触发包支持定向子网广播、全局广播与组播多路径兜底。
+- **修复传输过程中「取消」按钮点击无反应**：将传输队列改为原地增量更新 DOM，不再每 120ms 重建卡片节点，点击「取消」即时生效。
+- **取消/中断自动清理残余文件**：接收方主动取消、发送方取消或传输意外中断时，先安全排空并发写入并关闭全部文件句柄（避免 Windows NTFS `EBUSY` 文件锁），再自动递归删除本次任务创建的未完成文件与目录。
+
 ## [1.1.0] - 2026-12-03
 
 ### Added

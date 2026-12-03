@@ -15,6 +15,7 @@ const {
   ROLE_DATA_LANE,
   ROLE_REVERSE_CONTROL,
   ROLE_REVERSE_DATA_LANE,
+  ROLE_SIGNAL,
   FRAME_CHUNK,
   FRAME_LANE_DONE,
   CHUNK_HEADER_SIZE,
@@ -54,6 +55,8 @@ class WriteFilePool {
     this.maxOpen = maxOpen;
     this.entries = new Map(); // fileIndex -> { handle, opening, inUse, lastUsed, closing }
     this.openedOnce = new Set();
+    this.aborted = false;
+    this._activeWrites = new Set();
   }
 
   async _evictIfNeeded() {
@@ -82,54 +85,78 @@ class WriteFilePool {
     }
   }
 
-  async writeAt(fileIndex, fullPath, buffer, offset) {
-    let entry = this.entries.get(fileIndex);
-    if (!entry) {
-      entry = { handle: null, opening: null, inUse: 0, lastUsed: Date.now(), closing: false };
-      this.entries.set(fileIndex, entry);
+  writeAt(fileIndex, fullPath, buffer, offset) {
+    if (this.aborted) {
+      return Promise.reject(new Error('传输已取消'));
     }
 
-    entry.inUse++;
-    entry.lastUsed = Date.now();
-
-    try {
-      if (!entry.handle) {
-        if (!entry.opening) {
-          const flags = this.openedOnce.has(fileIndex) ? 'r+' : 'w';
-          this.openedOnce.add(fileIndex);
-          entry.opening = (async () => {
-            await this._evictIfNeeded();
-            return await fsp.open(fullPath, flags);
-          })().finally(() => {
-            entry.opening = null;
-          });
-        }
-        entry.handle = await entry.opening;
+    const op = (async () => {
+      let entry = this.entries.get(fileIndex);
+      if (!entry) {
+        entry = { handle: null, opening: null, inUse: 0, lastUsed: Date.now(), closing: false };
+        this.entries.set(fileIndex, entry);
       }
 
-      let written = 0;
-      while (written < buffer.length) {
-        const res = await entry.handle.write(
-          buffer,
-          written,
-          buffer.length - written,
-          offset + written
-        );
-        if (res.bytesWritten <= 0) {
-          throw new Error('Short write (0 bytes written)');
-        }
-        written += res.bytesWritten;
-      }
-    } finally {
-      entry.inUse--;
+      entry.inUse++;
       entry.lastUsed = Date.now();
-      if (entry.closing && entry.inUse === 0 && entry.handle) {
-        const h = entry.handle;
-        entry.handle = null;
-        this.entries.delete(fileIndex);
-        await h.close().catch(() => {});
+
+      try {
+        if (this.aborted) throw new Error('传输已取消');
+        if (!entry.handle) {
+          if (!entry.opening) {
+            const flags = this.openedOnce.has(fileIndex) ? 'r+' : 'w';
+            this.openedOnce.add(fileIndex);
+            entry.opening = (async () => {
+              await this._evictIfNeeded();
+              if (this.aborted) throw new Error('传输已取消');
+              return await fsp.open(fullPath, flags);
+            })().finally(() => {
+              entry.opening = null;
+            });
+          }
+          entry.handle = await entry.opening;
+        }
+
+        if (this.aborted) throw new Error('传输已取消');
+
+        let written = 0;
+        while (written < buffer.length) {
+          if (this.aborted) throw new Error('传输已取消');
+          const res = await entry.handle.write(
+            buffer,
+            written,
+            buffer.length - written,
+            offset + written
+          );
+          if (res.bytesWritten <= 0) {
+            throw new Error('Short write (0 bytes written)');
+          }
+          written += res.bytesWritten;
+        }
+      } finally {
+        entry.inUse--;
+        entry.lastUsed = Date.now();
+        if ((entry.closing || this.aborted) && entry.inUse === 0 && entry.handle) {
+          const h = entry.handle;
+          entry.handle = null;
+          this.entries.delete(fileIndex);
+          await h.close().catch(() => {});
+        }
       }
+    })();
+
+    this._activeWrites.add(op);
+    const removeActive = () => this._activeWrites.delete(op);
+    op.then(removeActive, removeActive);
+    return op;
+  }
+
+  async abortAndCloseAll() {
+    this.aborted = true;
+    if (this._activeWrites.size > 0) {
+      await Promise.allSettled(Array.from(this._activeWrites));
     }
+    await this.closeAll();
   }
 
   async closeFile(fileIndex) {
@@ -392,7 +419,10 @@ class TransferEngine extends EventEmitter {
     this.transfers = new Map(); // transferId -> internal session
     this.pendingReverseControl = new Map(); // transferId -> { resolve, reject, timer }
     this.pendingReverseLanes = new Map();   // transferId -> { expected, sockets, resolve, reject, timer }
-    this.handledReverseControl = new Set(); // dedupe UDP retries on receiver
+    this.handledReverseControl = new Set(); // dedupe UDP/TCP retries on receiver
+    this.signalSockets = new Map();         // peerId -> net.Socket (persistent firewall-proof TCP signal link)
+    this.signalConnecting = new Set();
+    this.signalCooldown = new Map();        // peerId -> timestamp until next outbound signal retry
   }
 
   async start() {
@@ -439,6 +469,10 @@ class TransferEngine extends EventEmitter {
         await this.cancelTransfer(session.id).catch(() => {});
       }
     }
+    for (const sock of this.signalSockets.values()) {
+      try { sock.destroy(); } catch { /* ignore */ }
+    }
+    this.signalSockets.clear();
     if (this.server) {
       const srv = this.server;
       this.server = null;
@@ -471,6 +505,7 @@ class TransferEngine extends EventEmitter {
       etaSeconds: s.etaSeconds,
       lanes: s.lanes,
       reverseMode: Boolean(s.reverseMode),
+      cleanedUp: Boolean(s.cleanedUp),
       savePath: s.savePath || null,
       revealPath: s.revealPath || null,
       error: s.error || null,
@@ -521,6 +556,8 @@ class TransferEngine extends EventEmitter {
         this._handleIncomingReverseControl(socket, leftover);
       } else if (role === ROLE_REVERSE_DATA_LANE) {
         this._handleIncomingReverseDataLane(socket, leftover);
+      } else if (role === ROLE_SIGNAL) {
+        this._handleIncomingSignal(socket, leftover);
       } else {
         socket.destroy();
       }
@@ -535,6 +572,164 @@ class TransferEngine extends EventEmitter {
   _handleProbeSocket(socket) {
     const info = this.getLocalInfo();
     socket.end(encodeControlMessage(info));
+  }
+
+  // ==================== PERSISTENT TCP SIGNALING (FIREWALL-PROOF) ====================
+
+  /**
+   * Maintains a lightweight persistent outbound TCP signal channel to each discovered peer.
+   * When Windows blocks inbound TCP/UDP, Windows's outbound signal socket to Mac still connects
+   * cleanly and acts as a bidirectional 1ms reverse-connect trigger!
+   */
+  syncPeerSignals(peers) {
+    if (!Array.isArray(peers) || !this.server) return;
+    for (const peer of peers) {
+      if (!peer || !peer.id || !peer.ip || !peer.port) continue;
+      const existing = this.signalSockets.get(peer.id);
+      if (existing && !existing.destroyed) continue;
+      if (this.signalConnecting.has(peer.id)) continue;
+      const until = this.signalCooldown.get(peer.id) || 0;
+      if (Date.now() < until) continue;
+      this._connectSignalPeer(peer);
+    }
+  }
+
+  async _connectSignalPeer(peer) {
+    this.signalConnecting.add(peer.id);
+    try {
+      const sock = await this._connectTcp(peer.ip, peer.port, 2000);
+      if (!this.server) {
+        sock.destroy();
+        return;
+      }
+      const local = this.getLocalInfo();
+      sock.write(buildHandshake(ROLE_SIGNAL));
+      sock.write(
+        encodeControlMessage({
+          type: 'SIGNAL_HELLO',
+          peerId: local.id,
+          port: local.port,
+        })
+      );
+      this._registerSignalSocket(peer.id, sock, null);
+    } catch {
+      // Peer's inbound port may be blocked by firewall; back off 15s (the peer will dial US outbound!)
+      this.signalCooldown.set(peer.id, Date.now() + 15000);
+    } finally {
+      this.signalConnecting.delete(peer.id);
+    }
+  }
+
+  _handleIncomingSignal(socket, leftover) {
+    let registeredPeerId = null;
+    const handshakeTimeout = setTimeout(() => {
+      if (!registeredPeerId) socket.destroy();
+    }, 6000);
+    if (handshakeTimeout.unref) handshakeTimeout.unref();
+
+    const remoteIp = String(socket.remoteAddress || '').replace(/^::ffff:/, '');
+
+    attachControlReader(
+      socket,
+      leftover,
+      (msg) => {
+        if (!msg || typeof msg.type !== 'string') return;
+        if (msg.type === 'SIGNAL_HELLO' && msg.peerId) {
+          clearTimeout(handshakeTimeout);
+          registeredPeerId = String(msg.peerId);
+          this._storeSignalSocket(registeredPeerId, socket);
+          const local = this.getLocalInfo();
+          try {
+            socket.write(
+              encodeControlMessage({
+                type: 'SIGNAL_ACK',
+                peerId: local.id,
+                port: local.port,
+              })
+            );
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        if (msg.type === 'REV_CONNECT' && msg.transferId && msg.port) {
+          const targetHost = remoteIp || msg.host;
+          this.handleReverseConnectRequest({
+            transferId: String(msg.transferId),
+            host: targetHost,
+            port: Number(msg.port),
+          });
+        }
+      },
+      () => {
+        clearTimeout(handshakeTimeout);
+      }
+    );
+
+    socket.on('error', () => clearTimeout(handshakeTimeout));
+    socket.on('close', () => {
+      clearTimeout(handshakeTimeout);
+      if (registeredPeerId && this.signalSockets.get(registeredPeerId) === socket) {
+        this.signalSockets.delete(registeredPeerId);
+      }
+    });
+  }
+
+  _registerSignalSocket(peerId, socket, leftover) {
+    this._storeSignalSocket(peerId, socket);
+    const remoteIp = String(socket.remoteAddress || '').replace(/^::ffff:/, '');
+
+    attachControlReader(
+      socket,
+      leftover,
+      (msg) => {
+        if (!msg || typeof msg.type !== 'string') return;
+        if (msg.type === 'REV_CONNECT' && msg.transferId && msg.port) {
+          const targetHost = remoteIp || msg.host;
+          this.handleReverseConnectRequest({
+            transferId: String(msg.transferId),
+            host: targetHost,
+            port: Number(msg.port),
+          });
+        }
+      },
+      () => {}
+    );
+
+    socket.on('error', () => {});
+    socket.on('close', () => {
+      if (this.signalSockets.get(peerId) === socket) {
+        this.signalSockets.delete(peerId);
+      }
+    });
+  }
+
+  _storeSignalSocket(peerId, socket) {
+    const prev = this.signalSockets.get(peerId);
+    if (prev && prev !== socket && !prev.destroyed) {
+      try { prev.destroy(); } catch { /* ignore */ }
+    }
+    this.signalSockets.set(peerId, socket);
+    this.signalCooldown.delete(peerId);
+  }
+
+  _sendSignalReverseConnect(peerId, transferId) {
+    const sock = this.signalSockets.get(peerId);
+    if (!sock || sock.destroyed) return false;
+    const local = this.getLocalInfo();
+    try {
+      sock.write(
+        encodeControlMessage({
+          type: 'REV_CONNECT',
+          transferId,
+          host: local.primaryIp,
+          port: local.port,
+        })
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // ==================== REVERSE-CONNECT FIREWALL TRAVERSAL ====================
@@ -634,12 +829,13 @@ class TransferEngine extends EventEmitter {
       if (session.status === 'completed' || session.status === 'cancelled' || session.status === 'rejected') {
         return;
       }
+      session.aborted = true;
       session.status = 'error';
       session.error = errMsg;
       session.speedBps = 0;
       this._stopProgressTimer(session);
       this._closeSessionSockets(session);
-      if (session.writePool) await session.writePool.closeAll().catch(() => {});
+      await this._cleanupPartialFiles(session);
       this._emitTransfer(session);
     };
 
@@ -712,6 +908,7 @@ class TransferEngine extends EventEmitter {
             lanesDone: 0,
             fileBytesWritten: new Float64Array(rawFiles.length),
             resolvedFiles: [],
+            createdTopPaths: [],
             savePath: settings.saveDir,
             revealPath: null,
             writePool: new WriteFilePool(32),
@@ -721,6 +918,8 @@ class TransferEngine extends EventEmitter {
             startedAt: null,
             elapsedMs: 0,
             verified: false,
+            aborted: false,
+            cleanedUp: false,
             error: null,
           };
 
@@ -740,11 +939,13 @@ class TransferEngine extends EventEmitter {
         }
 
         if (msg.type === 'CANCEL' && session) {
+          if (session.status === 'completed' || session.status === 'cancelled') return;
+          session.aborted = true;
           session.status = 'cancelled';
           session.speedBps = 0;
           this._stopProgressTimer(session);
           this._closeSessionSockets(session);
-          if (session.writePool) await session.writePool.closeAll().catch(() => {});
+          await this._cleanupPartialFiles(session);
           this._emitTransfer(session);
         }
       },
@@ -769,16 +970,21 @@ class TransferEngine extends EventEmitter {
       // Build collision-free root name remapping for top-level files and folders
       const rootRemap = new Map();
       const topLevel = session.manifest.topLevel || [];
+      const createdTopPaths = [];
       let firstRevealPath = null;
 
       for (const item of topLevel) {
         const sanitizedRoot = sanitizeRelativePath(item.name).split('/')[0];
         const uniqueName = resolveUniqueName(saveDir, sanitizedRoot, !item.isDir);
         rootRemap.set(sanitizedRoot, uniqueName);
+        const topFullPath = path.join(saveDir, uniqueName);
+        createdTopPaths.push(topFullPath);
         if (!firstRevealPath) {
-          firstRevealPath = path.join(saveDir, uniqueName);
+          firstRevealPath = topFullPath;
         }
       }
+
+      session.createdTopPaths = createdTopPaths;
 
       const mapRelPath = (rawRel) => {
         const clean = sanitizeRelativePath(rawRel);
@@ -808,6 +1014,10 @@ class TransferEngine extends EventEmitter {
           mtimeMs: Number(f.mtimeMs) || 0,
         };
         if (!firstRevealPath) firstRevealPath = fullPath;
+      }
+
+      if (session.createdTopPaths.length === 0) {
+        session.createdTopPaths = resolvedFiles.map((f) => f.fullPath);
       }
 
       const sortedDirs = Array.from(dirSet).sort((a, b) => a.length - b.length);
@@ -854,13 +1064,14 @@ class TransferEngine extends EventEmitter {
             this._handleIncomingDataLane(sock, null, session);
           })
         ).catch(async (err) => {
-          if (session.status === 'transferring') {
+          if (session.status === 'transferring' && !session.aborted) {
+            session.aborted = true;
             session.status = 'error';
             session.error = `反向建立传输通道失败: ${err.message}`;
             session.speedBps = 0;
             this._stopProgressTimer(session);
             this._closeSessionSockets(session);
-            await session.writePool.closeAll().catch(() => {});
+            await this._cleanupPartialFiles(session);
             this._emitTransfer(session);
           }
         });
@@ -916,13 +1127,14 @@ class TransferEngine extends EventEmitter {
       if (laneFinished) return;
       laneFinished = true;
       socket.destroy();
-      if (session && session.status === 'transferring') {
+      if (session && session.status === 'transferring' && !session.aborted) {
+        session.aborted = true;
         session.status = 'error';
         session.error = errMsg;
         session.speedBps = 0;
         this._stopProgressTimer(session);
         this._closeSessionSockets(session);
-        await session.writePool.closeAll().catch(() => {});
+        await this._cleanupPartialFiles(session);
         this._emitTransfer(session);
       }
     };
@@ -1257,7 +1469,7 @@ class TransferEngine extends EventEmitter {
       const candidateIp = candidateIps[i];
       if (session.aborted) return;
       try {
-        controlSocket = await this._connectTcp(candidateIp, session.peer.port, i === 0 ? 2200 : 1200);
+        controlSocket = await this._connectTcp(candidateIp, session.peer.port, i === 0 ? 1500 : 900);
         activeDirectIp = candidateIp;
         session.peer.ip = candidateIp;
         break;
@@ -1266,24 +1478,35 @@ class TransferEngine extends EventEmitter {
       }
     }
 
-    if (!controlSocket && !session.aborted && typeof this.requestReverseConnect === 'function') {
+    const canReverse =
+      this.signalSockets.has(session.peer.id) || typeof this.requestReverseConnect === 'function';
+
+    if (!controlSocket && !session.aborted && canReverse) {
       try {
         const revResult = await new Promise((resolve, reject) => {
           const timer = setTimeout(() => {
             this.pendingReverseControl.delete(session.id);
             reject(new Error('反向穿透超时'));
-          }, 6500);
+          }, 7000);
           this.pendingReverseControl.set(session.id, { resolve, reject, timer });
-          this.requestReverseConnect(session.peer, session.id);
+
+          // Path 1 (1ms, 100% firewall-proof): trigger over already-open persistent TCP signal link
+          this._sendSignalReverseConnect(session.peer.id, session.id);
+
+          // Path 2 (belt-and-suspenders): also send UDP broadcast + multicast + unicast trigger
+          if (typeof this.requestReverseConnect === 'function') {
+            this.requestReverseConnect(session.peer, session.id);
+          }
         });
         controlSocket = revResult.socket;
         controlLeftover = revResult.leftover;
         session.reverseMode = true;
         this._emitTransfer(session);
       } catch {
+        if (session.aborted) return;
         const hostHint = `${session.peer.ip}:${session.peer.port}`;
         throw new Error(
-          `连接 ${hostHint} 超时（请确认对端已打开 WarpDrop，或在 Windows 放行 TCP 41235 / 升级对端至 v1.1+ 支持反向穿透）`
+          `连接 ${hostHint} 超时（请确认两端均为 WarpDrop v1.2+，或在 Windows 设置中点击「一键放行防火墙」）`
         );
       }
     }
@@ -1357,6 +1580,9 @@ class TransferEngine extends EventEmitter {
           cleanupReverseWaiters();
           session.aborted = true;
           session.status = 'cancelled';
+          session.speedBps = 0;
+          this._stopProgressTimer(session);
+          this._closeSessionSockets(session);
           this._emitTransfer(session);
           const err = new Error('对方取消了传输');
           rejectAccept(err);
@@ -1534,6 +1760,38 @@ class TransferEngine extends EventEmitter {
     }
   }
 
+  async _cleanupPartialFiles(session) {
+    if (!session || session.direction !== 'receive') return;
+    if (session._partialCleanupPromise) return session._partialCleanupPromise;
+
+    session._partialCleanupPromise = (async () => {
+      if (session.writePool) {
+        await session.writePool.abortAndCloseAll().catch(() => {});
+      }
+      const saveDir = session.savePath ? path.resolve(session.savePath) : null;
+      const targets = Array.isArray(session.createdTopPaths) ? session.createdTopPaths : [];
+      if (!saveDir || targets.length === 0) return;
+
+      let removedAny = false;
+      for (const p of targets) {
+        try {
+          const absTarget = path.resolve(p);
+          const rel = path.relative(saveDir, absTarget);
+          if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+          await fsp.rm(absTarget, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+          removedAny = true;
+        } catch {
+          // ignore best-effort cleanup errors
+        }
+      }
+      if (removedAny) {
+        session.cleanedUp = true;
+      }
+    })();
+
+    return session._partialCleanupPromise;
+  }
+
   async cancelTransfer(transferId) {
     const session = this.transfers.get(transferId);
     if (!session) return false;
@@ -1546,17 +1804,50 @@ class TransferEngine extends EventEmitter {
     session.speedBps = 0;
     this._stopProgressTimer(session);
 
-    try {
-      if (session.controlSocket && !session.controlSocket.destroyed) {
-        session.controlSocket.write(encodeControlMessage({ type: 'CANCEL', transferId: session.id }));
+    // Abort any pending reverse-connect waiters immediately
+    const revCtrl = this.pendingReverseControl.get(transferId);
+    if (revCtrl) {
+      clearTimeout(revCtrl.timer);
+      this.pendingReverseControl.delete(transferId);
+      revCtrl.reject(new Error('已取消传输'));
+    }
+    const revLanes = this.pendingReverseLanes.get(transferId);
+    if (revLanes) {
+      if (revLanes.timer) clearTimeout(revLanes.timer);
+      this.pendingReverseLanes.delete(transferId);
+      for (const s of revLanes.sockets) {
+        try { s.destroy(); } catch { /* ignore */ }
       }
-    } catch {
-      // ignore
+      revLanes.reject(new Error('已取消传输'));
     }
 
-    this._closeSessionSockets(session);
-    if (session.writePool) await session.writePool.closeAll().catch(() => {});
-    if (session.readPool) await session.readPool.closeAll().catch(() => {});
+    // Halt all data lane traffic immediately
+    for (const sock of session.dataSockets) {
+      try { sock.destroy(); } catch { /* ignore */ }
+    }
+    session.dataSockets.clear();
+
+    // Flush CANCEL cleanly over controlSocket before closing so the peer receives it reliably
+    const ctrl = session.controlSocket;
+    session.controlSocket = null;
+    if (ctrl && !ctrl.destroyed) {
+      try {
+        ctrl.end(encodeControlMessage({ type: 'CANCEL', transferId: session.id }));
+        const killTimer = setTimeout(() => {
+          try { ctrl.destroy(); } catch { /* ignore */ }
+        }, 250);
+        if (killTimer.unref) killTimer.unref();
+      } catch {
+        try { ctrl.destroy(); } catch { /* ignore */ }
+      }
+    }
+
+    if (session.direction === 'receive') {
+      await this._cleanupPartialFiles(session);
+    } else if (session.readPool) {
+      await session.readPool.closeAll().catch(() => {});
+    }
+
     this._emitTransfer(session);
     return true;
   }

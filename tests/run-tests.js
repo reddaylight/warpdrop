@@ -228,7 +228,7 @@ async function run() {
     console.log(`  ✓ 128 MB bit-exact transfer verified! Throughput: ${mbps} MB/s (${bigDone.elapsedMs}ms, 6 lanes)`);
 
     // ===== 5. Reject Flow Test =====
-    console.log('\n[5/6] Testing manual offer reject flow...');
+    console.log('\n[5/7] Testing manual offer reject flow...');
     nodeB.settings.autoAccept = false;
     const offerPromise = new Promise((resolve) => nodeB.engine.once('incoming-offer', resolve));
     const rejTx = await nodeA.engine.sendToPeer(probed, [path.join(srcFolder, 'empty.txt')]);
@@ -238,43 +238,86 @@ async function run() {
     assert.strictEqual(senderRej.status, 'rejected');
     console.log('  ✓ Manual reject flow verified cleanly');
 
-    // ===== 6. Simulated Windows Firewall Block -> Automatic Reverse-Connect 6-Lane Transfer =====
-    console.log('\n[6/6] Testing Reverse-Connect firewall bypass (simulated blocked inbound TCP -> 6 outbound reverse lanes)...');
+    // ===== 6. True TCP ROLE_SIGNAL Reverse-Connect (ZERO UDP + Simulated Blocked Inbound Windows Firewall) =====
+    console.log('\n[6/7] Testing persistent TCP ROLE_SIGNAL reverse-connect (ZERO UDP, blocked inbound TCP)...');
     nodeB.settings.autoAccept = true;
     const revFile = path.join(tmpRoot, 'reverse-32mb.bin');
     const revBuf = crypto.randomBytes(32 * 1024 * 1024 + 512);
     await fsp.writeFile(revFile, revBuf);
     const expectedRevHash = crypto.createHash('sha256').update(revBuf).digest('hex');
 
-    // Point peer.port to an unreachable port (1) to simulate Windows Firewall blocking inbound TCP 41235!
-    // Trigger nodeB's reverse-connect handler over loopback just as UDP REV_CONNECT does over LAN.
+    // Disable UDP reverse-connect completely so we strictly verify the firewall-proof TCP ROLE_SIGNAL path!
     const origReq = nodeA.engine.requestReverseConnect;
-    nodeA.engine.requestReverseConnect = (_peer, transferId) => {
-      nodeB.engine.handleReverseConnectRequest({
-        transferId,
-        host: '127.0.0.1',
-        port: nodeA.port,
-      });
-    };
+    nodeA.engine.requestReverseConnect = null;
+
+    // Windows (nodeB) establishes outbound persistent ROLE_SIGNAL to Mac (nodeA) — the path that ALWAYS works!
+    nodeB.engine.syncPeerSignals([
+      { id: nodeA.id, ip: '127.0.0.1', port: nodeA.port },
+    ]);
+
+    // Wait up to 2s for signal link to establish on Mac (nodeA)
+    const signalReady = await new Promise((resolve) => {
+      const start = Date.now();
+      const poll = () => {
+        if (nodeA.engine.signalSockets.has(nodeB.id)) return resolve(true);
+        if (Date.now() - start > 2000) return resolve(false);
+        setTimeout(poll, 20);
+      };
+      poll();
+    });
+    assert.strictEqual(signalReady, true, 'Persistent TCP ROLE_SIGNAL link should be established');
 
     const firewalledPeer = {
       ...probed,
       ip: '127.0.0.1',
       ips: ['127.0.0.1'],
-      port: 1, // unreachable direct TCP port!
+      port: 1, // unreachable inbound TCP port on Windows!
     };
 
     const revTx = await nodeA.engine.sendToPeer(firewalledPeer, [revFile]);
     const revDone = await waitForStatus(nodeA.engine, revTx.id, ['completed', 'error'], 30000);
     nodeA.engine.requestReverseConnect = origReq;
 
-    assert.strictEqual(revDone.status, 'completed', `Reverse-Connect transfer failed: ${revDone.error}`);
-    assert.strictEqual(revDone.reverseMode, true, 'Transfer should have engaged Reverse-Connect mode');
+    assert.strictEqual(revDone.status, 'completed', `TCP signal Reverse-Connect failed: ${revDone.error}`);
+    assert.strictEqual(revDone.reverseMode, true, 'Transfer must engage Reverse-Connect mode');
     assert.strictEqual(revDone.verified, true);
     assert.strictEqual(revDone.lanes, 6);
     assert.strictEqual(await sha256File(path.join(saveB, 'reverse-32mb.bin')), expectedRevHash);
     const revMbps = (revDone.avgSpeedBps / (1024 * 1024)).toFixed(1);
-    console.log(`  ✓ Reverse-Connect 32 MB transfer verified! Throughput: ${revMbps} MB/s (${revDone.elapsedMs}ms, 6 reverse lanes)`);
+    console.log(`  ✓ TCP ROLE_SIGNAL Reverse-Connect verified! Throughput: ${revMbps} MB/s (${revDone.elapsedMs}ms, 6 reverse lanes, ZERO UDP)`);
+
+    // ===== 7. Mid-Transfer Receiver Cancel + Automatic Partial File & Folder Deletion =====
+    console.log('\n[7/7] Testing mid-transfer cancel & partial file/folder deletion on receiver...');
+    nodeB.settings.autoAccept = true;
+
+    // Use the already-generated 128 MB benchmark file so even fast CI runners are mid-transfer when cancelled
+    const cancelDestPath = path.join(saveB, 'benchmark-128mb (1).bin');
+    const cancelTx = await nodeA.engine.sendToPeer(probed, [bigFile]);
+
+    // Wait until receiver starts receiving, then immediately cancel from receiver side
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Receiver never entered transferring state')), 10000);
+      const onUpdate = (tr) => {
+        if (tr.id === cancelTx.id && tr.direction === 'receive' && tr.status === 'transferring') {
+          clearTimeout(t);
+          nodeB.engine.off('transfer-update', onUpdate);
+          resolve();
+        }
+      };
+      nodeB.engine.on('transfer-update', onUpdate);
+    });
+
+    // Give 5ms for partial chunks to start writing to disk, then cancel from receiver!
+    await new Promise((r) => setTimeout(r, 5));
+    const cancelledOk = await nodeB.engine.cancelTransfer(cancelTx.id);
+    assert.strictEqual(cancelledOk, true, 'cancelTransfer should succeed');
+
+    const recvCancelled = await waitForStatus(nodeB.engine, cancelTx.id, ['cancelled', 'completed', 'error']);
+    const sendCancelled = await waitForStatus(nodeA.engine, cancelTx.id, ['cancelled', 'completed', 'error']);
+    assert.strictEqual(recvCancelled.status, 'cancelled', `Expected receiver cancelled, got ${recvCancelled.status}`);
+    assert.strictEqual(sendCancelled.status, 'cancelled', `Expected sender cancelled cleanly, got ${sendCancelled.status} (${sendCancelled.error})`);
+    assert.strictEqual(fs.existsSync(cancelDestPath), false, 'Partially received file MUST be deleted after cancel!');
+    console.log('  ✓ Mid-transfer receiver cancel stopped both sides cleanly & deleted partial file from disk!');
 
     console.log('\nALL TESTS PASSED!');
   } finally {
