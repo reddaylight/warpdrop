@@ -1,0 +1,117 @@
+{
+  "name": "warpdrop",
+  "productName": "WarpDrop",
+  "version": "1.0.0",
+  "description": "High-speed cross-platform LAN file and folder transfer app for macOS and Windows",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/run-tests.js",
+    "icons": "node scripts/generate-icons.js",
+    "checksums": "node scripts/checksums.js dist",
+    "build:mac": "electron-builder --mac --arm64",
+    "build:win": "electron-builder --win --x64",
+    "build:all": "electron-builder --mac --arm64 --win --x64 && node scripts/checksums.js dist"
+  },
+  "keywords": [
+    "lan",
+    "file-transfer",
+    "airdrop",
+    "cross-platform",
+    "macos",
+    "windows",
+    "electron",
+    "p2p"
+  ],
+  "author": "reddaylight",
+  "license": "MIT",
+  "homepage": "https://github.com/reddaylight/warpdrop#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/reddaylight/warpdrop.git"
+  },
+  "bugs": {
+    "url": "https://github.com/reddaylight/warpdrop/issues"
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.warpdrop.lan",
+    "productName": "WarpDrop",
+    "copyright": "Copyright © 2026 WarpDrop Contributors",
+    "asar": true,
+    "afterPack": "scripts/after-pack.js",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.utilities",
+      "icon": "build/icon.icns",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "WarpDrop 需要访问本地网络以自动发现同一 Wi-Fi 下的 Mac 与 Windows 设备并进行高速文件传输。",
+        "LSMinimumSystemVersion": "12.0"
+      },
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["arm64"]
+        }
+      ],
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "dmg": {
+      "title": "WarpDrop 极速局域网快传",
+      "contents": [
+        {
+          "x": 130,
+          "y": 220
+        },
+        {
+          "x": 410,
+          "y": 220,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "signExecutable": false,
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "WarpDrop",
+      "artifactName": "WarpDrop-${version}-win-x64-setup.exe"
+    },
+    "portable": {
+      "artifactName": "WarpDrop-${version}-win-x64-portable.exe"
+    }
+  }
+}

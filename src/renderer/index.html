@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self';" />
+  <title>WarpDrop — 极速局域网快传</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header / Titlebar -->
+    <header class="topbar">
+      <div class="brand">
+        <img src="../../assets/logo.png" alt="WarpDrop" class="brand-logo" />
+        <div class="brand-text">
+          <span class="brand-name">WarpDrop</span>
+          <span class="brand-tag">LAN TURBO</span>
+        </div>
+      </div>
+
+      <div class="self-pill" id="selfPill" title="点击复制本机局域网地址">
+        <span class="status-dot"></span>
+        <span class="self-name" id="selfName">加载中...</span>
+        <span class="self-sep">·</span>
+        <span class="self-ip" id="selfIp">0.0.0.0:41235</span>
+        <svg class="icon-xs copy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="9" y="9" width="13" height="13" rx="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </svg>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="icon-btn" id="btnRefresh" title="立即重新探测同 Wi-Fi 设备">
+          <svg class="icon-sm" id="refreshIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+            <path d="M16 16h5v5" />
+          </svg>
+          <span>刷新</span>
+        </button>
+
+        <button class="icon-btn" id="btnConnectModal" title="手动输入 IP 连接或主动扫描局域网">
+          <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 3v3M12 18v3M3 12h3M18 12h3" />
+            <circle cx="12" cy="12" r="2.5" />
+          </svg>
+          <span>连接 IP</span>
+        </button>
+
+        <button class="icon-btn" id="btnSettings" title="传输与接收设置">
+          <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 2-Pane Body -->
+    <main class="workspace">
+      <!-- Left Sidebar: Nearby Devices Radar -->
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <div class="radar-title">
+            <span class="radar-pulse"></span>
+            <h2>同 Wi-Fi 设备</h2>
+          </div>
+          <span class="badge-count" id="peerCount">0</span>
+        </div>
+
+        <div class="peer-list" id="peerList"></div>
+
+        <div class="sidebar-footer">
+          <button class="footer-link" id="btnOpenSaveDir">
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+            </svg>
+            <div class="footer-link-text">
+              <span class="footer-link-title">接收目录</span>
+              <span class="footer-link-sub" id="saveDirLabel">~/Downloads/WarpDrop</span>
+            </div>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Right Content: Incoming Offers + Drop Zone + Transfers -->
+      <section class="content">
+        <!-- Incoming Pending Offers -->
+        <div class="offers-stack" id="offersStack"></div>
+
+        <!-- Hero Drop Zone -->
+        <div class="dropzone" id="dropzone">
+          <div class="dropzone-glow"></div>
+          <div class="dropzone-inner">
+            <div class="dropzone-icon">
+              <svg viewBox="0 0 48 48" fill="none">
+                <path d="M12 20h20m0 0-6-6m6 6-6 6" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M36 30H16m0 0 6 6m-6-6 6-6" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+            <h3 class="dropzone-title" id="dropzoneTitle">请先在左侧选择目标设备</h3>
+            <p class="dropzone-subtitle" id="dropzoneSubtitle">
+              支持直接拖拽任意大文件或整个文件夹到此处，或直接拖到左侧任意设备卡片上秒发
+            </p>
+            <div class="dropzone-actions">
+              <button class="btn-primary" id="btnSendFiles">
+                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                </svg>
+                <span>选择文件</span>
+              </button>
+              <button class="btn-secondary" id="btnSendFolders">
+                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                </svg>
+                <span>选择文件夹</span>
+              </button>
+            </div>
+            <div class="engine-specs" id="engineSpecs">
+              <span>6 通道并行 TCP</span>
+              <span>·</span>
+              <span>小文件零握手流水线</span>
+              <span>·</span>
+              <span>CRC32 实时校验</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Transfers Panel -->
+        <div class="transfers-section">
+          <div class="section-header">
+            <h3>传输队列</h3>
+            <button class="text-btn" id="btnClearFinished" style="display: none;">清除已完成</button>
+          </div>
+          <div class="transfer-list" id="transferList"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Manual IP Connect / Subnet Scan -->
+  <div class="modal-backdrop" id="connectModal" hidden>
+    <div class="modal">
+      <div class="modal-header">
+        <h3>手动连接 IP / 深度扫描网段</h3>
+        <button class="modal-close" data-close="connectModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          若公司/校园 Wi-Fi 路由器拦截了局域网 UDP 广播，可直接输入另一台设备顶部显示的局域网 IP，或一键扫描当前网段。
+        </p>
+
+        <div class="field-group">
+          <label for="inputPeerIp">目标设备局域网 IP（支持 IP:端口）</label>
+          <div class="inline-form">
+            <input type="text" id="inputPeerIp" placeholder="例如 192.168.1.105" autocomplete="off" />
+            <button class="btn-primary" id="btnProbeIp">直连探测</button>
+          </div>
+          <div class="field-msg" id="probeMsg"></div>
+        </div>
+
+        <div class="divider"><span>或者</span></div>
+
+        <div class="scan-box">
+          <div class="scan-box-info">
+            <strong>主动扫描当前 /24 局域网</strong>
+            <span>通过高速 TCP 探测绕过路由器广播限制（约 1.5 秒）</span>
+          </div>
+          <button class="btn-secondary" id="btnScanSubnet">开始扫描</button>
+        </div>
+        <div class="scan-progress-wrap" id="scanProgressWrap" hidden>
+          <div class="progress-track">
+            <div class="progress-bar" id="scanProgressBar" style="width: 0%"></div>
+          </div>
+          <span class="scan-progress-text" id="scanProgressText">正在扫描 0 / 254...</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Settings -->
+  <div class="modal-backdrop" id="settingsModal" hidden>
+    <div class="modal">
+      <div class="modal-header">
+        <h3>设置</h3>
+        <button class="modal-close" data-close="settingsModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-group">
+          <label for="settingDeviceName">本机显示名称</label>
+          <input type="text" id="settingDeviceName" maxlength="48" placeholder="例如 MacBook Pro" />
+        </div>
+
+        <div class="field-group">
+          <label>文件接收目录</label>
+          <div class="inline-form">
+            <input type="text" id="settingSaveDir" readonly />
+            <button class="btn-secondary" id="btnChooseSaveDir">更改目录</button>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <div class="label-row">
+            <label for="settingLanes">并行 TCP 传输通道数</label>
+            <strong class="accent-val" id="lanesValue">6 通道</strong>
+          </div>
+          <input type="range" id="settingLanes" min="1" max="8" step="1" value="6" />
+          <span class="field-hint">Wi-Fi 6 / 千兆网推荐 6 通道，可显著抵抗 Wi-Fi 抖动并跑满带宽。</span>
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <strong>自动接收所有传入文件</strong>
+            <span>开启后，其他设备发来文件将直接高速写入接收目录，无需弹窗确认</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="settingAutoAccept" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <strong>关闭窗口时常驻系统托盘</strong>
+            <span>保持后台运行，确保其他设备随时能探测到本机</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="settingMinimizeTray" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <strong>已信任设备</strong>
+            <span id="trustedCountLabel">当前已信任 0 台设备（来自信任设备的文件会自动接收）</span>
+          </div>
+          <button class="btn-ghost-sm" id="btnClearTrusted">清空</button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-primary" id="btnSaveSettings">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

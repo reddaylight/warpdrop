@@ -1,0 +1,422 @@
+'use strict';
+
+// Boost libuv disk I/O thread pool BEFORE any fs operations so 6+ parallel TCP lanes don't bottleneck on disk threads
+process.env.UV_THREADPOOL_SIZE = '16';
+
+const path = require('path');
+const fs = require('fs');
+const {
+  app,
+  BrowserWindow,
+  Tray,
+  Menu,
+  ipcMain,
+  dialog,
+  shell,
+  clipboard,
+  nativeImage,
+  Notification,
+} = require('electron');
+
+const { SettingsStore } = require('./store');
+const { DiscoveryService } = require('../core/discovery');
+const { TransferEngine } = require('../core/transfer');
+const { DEFAULT_TRANSFER_PORT } = require('../core/protocol');
+const { formatBytes } = require('../core/utils');
+
+const ROOT_DIR = path.resolve(__dirname, '..', '..');
+const ASSETS_DIR = path.join(ROOT_DIR, 'assets');
+
+let mainWindow = null;
+let tray = null;
+let store = null;
+let discovery = null;
+let transferEngine = null;
+let isQuitting = false;
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    showMainWindow();
+  });
+}
+
+function sendToRenderer(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
+function showMainWindow() {
+  if (!mainWindow) {
+    createMainWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function createMainWindow() {
+  const isMac = process.platform === 'darwin';
+
+  mainWindow = new BrowserWindow({
+    width: 980,
+    height: 680,
+    minWidth: 780,
+    minHeight: 540,
+    title: 'WarpDrop',
+    backgroundColor: '#090e1a',
+    show: false,
+    titleBarStyle: isMac ? 'hiddenInset' : 'default',
+    trafficLightPosition: isMac ? { x: 16, y: 16 } : undefined,
+    autoHideMenuBar: !isMac,
+    icon: path.join(ASSETS_DIR, 'logo.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+  });
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && store?.getAll().minimizeToTray) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function createTray() {
+  const isMac = process.platform === 'darwin';
+  let icon;
+  if (isMac) {
+    const templatePath = path.join(ASSETS_DIR, 'trayTemplate.png');
+    icon = nativeImage.createFromPath(templatePath);
+    icon.setTemplateImage(true);
+  } else {
+    icon = nativeImage.createFromPath(path.join(ASSETS_DIR, 'tray-color.png'));
+  }
+
+  tray = new Tray(icon);
+  tray.setToolTip('WarpDrop 极速局域网快传');
+
+  tray.on('click', () => {
+    if (!mainWindow) {
+      showMainWindow();
+      return;
+    }
+    if (mainWindow.isVisible() && mainWindow.isFocused()) {
+      if (!isMac) mainWindow.hide();
+    } else {
+      showMainWindow();
+    }
+  });
+
+  updateTrayMenu();
+}
+
+function updateTrayMenu() {
+  if (!tray || !store || !discovery) return;
+  const settings = store.getAll();
+  const local = discovery.getLocalInfo();
+  const peerCount = discovery.getPeers().length;
+
+  const menu = Menu.buildFromTemplate([
+    { label: `WarpDrop · ${settings.deviceName}`, enabled: false },
+    { label: `本机地址: ${local.primaryIp}:${local.port} (${peerCount} 台在线)`, enabled: false },
+    { type: 'separator' },
+    {
+      label: '显示主窗口',
+      click: () => showMainWindow(),
+    },
+    {
+      label: '打开接收文件夹',
+      click: () => {
+        fs.mkdirSync(settings.saveDir, { recursive: true });
+        shell.openPath(settings.saveDir);
+      },
+    },
+    {
+      label: '刷新局域网探测',
+      click: () => discovery.refresh(),
+    },
+    { type: 'separator' },
+    {
+      label: '自动接收所有传入文件',
+      type: 'checkbox',
+      checked: Boolean(settings.autoAccept),
+      click: (item) => {
+        const next = store.update({ autoAccept: item.checked });
+        sendToRenderer('settings:changed', next);
+        updateTrayMenu();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '退出 WarpDrop',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+
+  tray.setContextMenu(menu);
+}
+
+function showSystemNotification(title, body, onClick) {
+  if (!Notification.isSupported()) return;
+  try {
+    const n = new Notification({ title, body, silent: false });
+    if (typeof onClick === 'function') {
+      n.on('click', onClick);
+    }
+    n.show();
+  } catch {
+    // Ignore OS notification permission issues
+  }
+}
+
+async function initCoreServices() {
+  store = new SettingsStore(app.getPath('userData'), app.getPath('downloads'));
+  const settings = store.getAll();
+  fs.mkdirSync(settings.saveDir, { recursive: true });
+
+  discovery = new DiscoveryService({
+    id: settings.deviceId,
+    name: settings.deviceName,
+    platform: process.platform,
+    arch: process.arch,
+    version: app.getVersion(),
+    transferPort: DEFAULT_TRANSFER_PORT,
+  });
+
+  transferEngine = new TransferEngine({
+    port: DEFAULT_TRANSFER_PORT,
+    getLocalInfo: () => discovery.getLocalInfo(),
+    getSettings: () => store.getAll(),
+  });
+
+  const boundPort = await transferEngine.start();
+  discovery.updateTransferPort(boundPort);
+  await discovery.start();
+
+  discovery.on('peers-changed', (peers) => {
+    sendToRenderer('peers:changed', peers);
+    updateTrayMenu();
+  });
+
+  transferEngine.on('transfer-update', (t) => {
+    sendToRenderer('transfer:update', t);
+    if (t.status === 'completed' && t.direction === 'receive') {
+      if (!mainWindow || !mainWindow.isVisible() || !mainWindow.isFocused()) {
+        const mbps = (t.avgSpeedBps / (1024 * 1024)).toFixed(1);
+        showSystemNotification(
+          `已接收来自 ${t.peer.name} 的文件`,
+          `${t.title} (${formatBytes(t.totalBytes)} · 均速 ${mbps} MB/s)`,
+          () => {
+            if (t.revealPath) shell.showItemInFolder(t.revealPath);
+            else showMainWindow();
+          }
+        );
+      }
+    }
+  });
+
+  transferEngine.on('transfers-cleared', () => {
+    sendToRenderer('transfer:cleared', {});
+  });
+
+  transferEngine.on('incoming-offer', (offer) => {
+    sendToRenderer('transfer:incoming-offer', offer);
+    if (!mainWindow || !mainWindow.isVisible() || !mainWindow.isFocused()) {
+      showSystemNotification(
+        `${offer.peer.name} 请求发送文件`,
+        `${offer.title} (${formatBytes(offer.totalBytes)})，点击查看`,
+        () => showMainWindow()
+      );
+    }
+  });
+}
+
+function registerIpcHandlers() {
+  ipcMain.handle('app:get-state', () => {
+    return {
+      local: discovery.getLocalInfo(),
+      settings: store.getAll(),
+      peers: discovery.getPeers(),
+      transfers: transferEngine.getAllTransfers(),
+    };
+  });
+
+  ipcMain.handle('discovery:refresh', () => {
+    discovery.refresh();
+    return {
+      local: discovery.getLocalInfo(),
+      peers: discovery.getPeers(),
+    };
+  });
+
+  ipcMain.handle('discovery:probe-host', async (_event, { host, port }) => {
+    const cleanHost = String(host || '').trim();
+    if (!cleanHost) throw new Error('请输入有效的局域网 IP 地址');
+    let targetHost = cleanHost;
+    let targetPort = Number(port) || DEFAULT_TRANSFER_PORT;
+    if (cleanHost.includes(':')) {
+      const [h, p] = cleanHost.split(':');
+      targetHost = h.trim();
+      const parsedPort = Number(p);
+      if (parsedPort > 0 && parsedPort <= 65535) targetPort = parsedPort;
+    }
+    return await discovery.probeHost(targetHost, targetPort, 2500, true);
+  });
+
+  ipcMain.handle('discovery:scan-subnet', async () => {
+    return await discovery.scanSubnet(DEFAULT_TRANSFER_PORT, (progress) => {
+      sendToRenderer('discovery:scan-progress', progress);
+    });
+  });
+
+  ipcMain.handle('dialog:pick-files', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: '选择要高速发送的文件',
+      properties: ['openFile', 'multiSelections'],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+
+  ipcMain.handle('dialog:pick-folders', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: '选择要高速发送的文件夹',
+      properties: ['openDirectory', 'multiSelections'],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+
+  ipcMain.handle('transfer:send', async (_event, { peerId, paths }) => {
+    const peer = discovery.getPeers().find((p) => p.id === peerId);
+    if (!peer) throw new Error('目标设备已离线，请刷新探测');
+    return await transferEngine.sendToPeer(peer, paths);
+  });
+
+  ipcMain.handle('transfer:accept', async (_event, { transferId, trustSender }) => {
+    const all = transferEngine.getAllTransfers();
+    const target = all.find((t) => t.id === transferId);
+    if (trustSender && target?.peer?.id) {
+      const next = store.trustDevice(target.peer.id);
+      sendToRenderer('settings:changed', next);
+    }
+    return await transferEngine.acceptTransfer(transferId);
+  });
+
+  ipcMain.handle('transfer:reject', async (_event, { transferId }) => {
+    return await transferEngine.rejectTransfer(transferId);
+  });
+
+  ipcMain.handle('transfer:cancel', async (_event, { transferId }) => {
+    return await transferEngine.cancelTransfer(transferId);
+  });
+
+  ipcMain.handle('transfer:clear-finished', () => {
+    transferEngine.clearFinished();
+    return true;
+  });
+
+  ipcMain.handle('shell:reveal', (_event, targetPath) => {
+    if (targetPath && fs.existsSync(targetPath)) {
+      shell.showItemInFolder(targetPath);
+      return true;
+    }
+    const saveDir = store.getAll().saveDir;
+    fs.mkdirSync(saveDir, { recursive: true });
+    shell.openPath(saveDir);
+    return true;
+  });
+
+  ipcMain.handle('shell:open-save-dir', () => {
+    const saveDir = store.getAll().saveDir;
+    fs.mkdirSync(saveDir, { recursive: true });
+    shell.openPath(saveDir);
+    return true;
+  });
+
+  ipcMain.handle('settings:choose-save-dir', async () => {
+    const current = store.getAll().saveDir;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: '选择文件接收保存目录',
+      defaultPath: current,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const updated = store.update({ saveDir: res.filePaths[0] });
+    sendToRenderer('settings:changed', updated);
+    updateTrayMenu();
+    return updated;
+  });
+
+  ipcMain.handle('settings:update', (_event, patch) => {
+    const updated = store.update(patch);
+    if (patch?.deviceName) {
+      discovery.updateDeviceName(updated.deviceName);
+    }
+    sendToRenderer('settings:changed', updated);
+    updateTrayMenu();
+    return {
+      settings: updated,
+      local: discovery.getLocalInfo(),
+    };
+  });
+
+  ipcMain.handle('settings:clear-trusted', () => {
+    const updated = store.clearTrustedDevices();
+    sendToRenderer('settings:changed', updated);
+    return updated;
+  });
+
+  ipcMain.handle('clipboard:write', (_event, text) => {
+    clipboard.writeText(String(text || ''));
+    return true;
+  });
+}
+
+app.whenReady().then(async () => {
+  await initCoreServices();
+  registerIpcHandlers();
+  createMainWindow();
+  createTray();
+
+  app.on('activate', () => {
+    showMainWindow();
+  });
+});
+
+app.on('before-quit', async () => {
+  isQuitting = true;
+  try {
+    if (discovery) await discovery.stop();
+    if (transferEngine) await transferEngine.stop();
+  } catch {
+    // Ignore cleanup errors on exit
+  }
+});
+
+app.on('window-all-closed', () => {
+  // Stay alive in tray unless quitting or minimizeToTray is disabled
+  if (!store?.getAll().minimizeToTray && process.platform !== 'darwin') {
+    app.quit();
+  }
+});

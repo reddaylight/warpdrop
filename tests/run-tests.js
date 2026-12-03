@@ -1,0 +1,253 @@
+'use strict';
+
+process.env.UV_THREADPOOL_SIZE = '16';
+
+const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const fsp = fs.promises;
+const os = require('os');
+const path = require('path');
+
+const { DiscoveryService } = require('../src/core/discovery');
+const { TransferEngine } = require('../src/core/transfer');
+const { sanitizeRelativePath, fastCrc32, formatBytes } = require('../src/core/utils');
+
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const rs = fs.createReadStream(filePath);
+    rs.on('data', (d) => hash.update(d));
+    rs.on('end', () => resolve(hash.digest('hex')));
+    rs.on('error', reject);
+  });
+}
+
+function waitForStatus(engine, transferId, targetStatuses, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
+    const allowed = new Set(Array.isArray(targetStatuses) ? targetStatuses : [targetStatuses]);
+    const existing = engine.getAllTransfers().find((t) => t.id === transferId);
+    if (existing && allowed.has(existing.status)) return resolve(existing);
+
+    const timer = setTimeout(() => {
+      engine.off('transfer-update', handler);
+      reject(new Error(`Timeout waiting for transfer ${transferId} -> ${Array.from(allowed).join('|')}`));
+    }, timeoutMs);
+
+    const handler = (t) => {
+      if (t.id === transferId && allowed.has(t.status)) {
+        clearTimeout(timer);
+        engine.off('transfer-update', handler);
+        resolve(t);
+      }
+    };
+    engine.on('transfer-update', handler);
+  });
+}
+
+async function createNode(name, platform, saveDir, autoAccept = true) {
+  const id = crypto.randomUUID();
+  const discovery = new DiscoveryService({
+    id,
+    name,
+    platform,
+    arch: platform === 'darwin' ? 'arm64' : 'x64',
+    transferPort: 0,
+    discoveryPort: 41299, // isolated test UDP port
+  });
+
+  const settings = {
+    deviceId: id,
+    deviceName: name,
+    saveDir,
+    maxLanes: 6,
+    autoAccept,
+    trustedDeviceIds: [],
+  };
+
+  const engine = new TransferEngine({
+    port: 0,
+    getLocalInfo: () => discovery.getLocalInfo(),
+    getSettings: () => settings,
+  });
+
+  const boundPort = await engine.start();
+  discovery.updateTransferPort(boundPort);
+  await discovery.start();
+
+  return { id, name, discovery, engine, settings, port: boundPort };
+}
+
+async function run() {
+  const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'warpdrop-test-'));
+  console.log(`Test workspace: ${tmpRoot}`);
+
+  let nodeA = null;
+  let nodeB = null;
+
+  try {
+    // ===== 1. Path sanitization & CRC32 tests =====
+    console.log('\n[1/5] Testing path sanitization & CRC32...');
+    assert.throws(() => sanitizeRelativePath('../../etc/passwd'));
+    assert.throws(() => sanitizeRelativePath('foo/../../bar'));
+    assert.strictEqual(sanitizeRelativePath('设计稿/最终版/file:1*2?.txt'), '设计稿/最终版/file_1_2_.txt');
+    assert.strictEqual(sanitizeRelativePath('CON/NUL.txt'), '_CON/_NUL.txt');
+    assert.strictEqual(sanitizeRelativePath('folder/trailing. '), 'folder/trailing');
+
+    const sampleBuf = crypto.randomBytes(1024 * 1024);
+    const crc1 = fastCrc32(sampleBuf);
+    const crc2 = fastCrc32(sampleBuf);
+    assert.strictEqual(crc1, crc2);
+    sampleBuf[500] ^= 0xff;
+    assert.notStrictEqual(crc1, fastCrc32(sampleBuf));
+    console.log('  ✓ Path security & CRC32 passed');
+
+    // ===== 2. Two-Node Discovery & Direct TCP Probe =====
+    console.log('\n[2/5] Testing cross-platform discovery & TCP direct probe...');
+    const saveA = path.join(tmpRoot, 'recv-mac');
+    const saveB = path.join(tmpRoot, 'recv-win');
+    await fsp.mkdir(saveA, { recursive: true });
+    await fsp.mkdir(saveB, { recursive: true });
+
+    nodeA = await createNode('MacBook-Air', 'darwin', saveA, true);
+    nodeB = await createNode('Windows-Desktop', 'win32', saveB, true);
+
+    // Wait briefly for UDP broadcast beacon discovery between the two nodes
+    const udpDiscovered = await new Promise((resolve) => {
+      const check = () => {
+        const found = nodeA.discovery.getPeers().find((p) => p.id === nodeB.id);
+        if (found) {
+          clearTimeout(t);
+          nodeA.discovery.off('peers-changed', check);
+          resolve(found);
+        }
+      };
+      const t = setTimeout(() => {
+        nodeA.discovery.off('peers-changed', check);
+        resolve(null);
+      }, 2500);
+      nodeA.discovery.on('peers-changed', check);
+      nodeB.discovery.refresh();
+      check();
+    });
+    if (udpDiscovered) {
+      console.log(`  ✓ Live UDP LAN broadcast discovery succeeded: ${udpDiscovered.name} @ ${udpDiscovered.ip}:${udpDiscovered.port}`);
+    } else {
+      console.log('  ℹ UDP self-host loopback broadcast not echoed by OS; verifying TCP probe fallback...');
+    }
+
+    const probed = await nodeA.discovery.probeHost('127.0.0.1', nodeB.port, 2000, true);
+    assert.strictEqual(probed.id, nodeB.id);
+    assert.strictEqual(probed.name, 'Windows-Desktop');
+    assert.strictEqual(probed.platform, 'win32');
+    console.log(`  ✓ Direct TCP probe succeeded (${probed.latencyMs}ms): ${probed.name} @ 127.0.0.1:${probed.port}`);
+
+    // ===== 3. Complex Folder Transfer (300 small files + empty dirs + 0B file + 6MB file + collision test) =====
+    console.log('\n[3/5] Testing nested folder transfer + small-file pipeline + duplicate naming...');
+    const srcFolder = path.join(tmpRoot, '项目素材_Project');
+    await fsp.mkdir(path.join(srcFolder, 'subA', 'deep'), { recursive: true });
+    await fsp.mkdir(path.join(srcFolder, 'empty-dir', 'nested-empty'), { recursive: true });
+    await fsp.mkdir(path.join(srcFolder, 'batch-small'), { recursive: true });
+
+    // 0-byte file
+    await fsp.writeFile(path.join(srcFolder, 'empty.txt'), Buffer.alloc(0));
+    // 6 MB file (crosses 4MB multi-lane split threshold)
+    const mediumBuf = crypto.randomBytes(6 * 1024 * 1024 + 1337);
+    const mediumSrc = path.join(srcFolder, 'subA', 'deep', 'video_clip.bin');
+    await fsp.writeFile(mediumSrc, mediumBuf);
+    const mediumHash = crypto.createHash('sha256').update(mediumBuf).digest('hex');
+
+    // 300 small files (pipelined over warm TCP lanes)
+    const smallHashes = new Map();
+    for (let i = 0; i < 300; i++) {
+      const len = 1024 + ((i * 997) % 24000);
+      const buf = crypto.randomBytes(len);
+      const name = `素材_${String(i).padStart(3, '0')}.dat`;
+      const p = path.join(srcFolder, 'batch-small', name);
+      await fsp.writeFile(p, buf);
+      if (i % 30 === 0) {
+        smallHashes.set(name, crypto.createHash('sha256').update(buf).digest('hex'));
+      }
+    }
+
+    const folderTx = await nodeA.engine.sendToPeer(probed, [srcFolder]);
+    const doneFolder = await waitForStatus(nodeA.engine, folderTx.id, ['completed', 'error']);
+    assert.strictEqual(doneFolder.status, 'completed', `Folder transfer failed: ${doneFolder.error}`);
+    assert.strictEqual(doneFolder.verified, true);
+    assert.strictEqual(doneFolder.totalFiles, 302);
+
+    const destFolder = path.join(saveB, '项目素材_Project');
+    assert.strictEqual(fs.existsSync(path.join(destFolder, 'empty-dir', 'nested-empty')), true, 'Empty directory must be preserved');
+    assert.strictEqual(fs.statSync(path.join(destFolder, 'empty.txt')).size, 0, '0-byte file must be preserved');
+    assert.strictEqual(await sha256File(path.join(destFolder, 'subA', 'deep', 'video_clip.bin')), mediumHash);
+    for (const [name, expectedHash] of smallHashes.entries()) {
+      assert.strictEqual(await sha256File(path.join(destFolder, 'batch-small', name)), expectedHash);
+    }
+    console.log(
+      `  ✓ Folder transfer verified (302 files, ${formatBytes(doneFolder.totalBytes)} in ${doneFolder.elapsedMs}ms, avg ${(doneFolder.avgSpeedBps / 1048576).toFixed(1)} MB/s)`
+    );
+
+    // Send exact same folder again to verify collision auto-rename
+    const dupTx = await nodeA.engine.sendToPeer(probed, [srcFolder]);
+    const dupDone = await waitForStatus(nodeA.engine, dupTx.id, ['completed', 'error']);
+    assert.strictEqual(dupDone.status, 'completed');
+    assert.strictEqual(fs.existsSync(path.join(saveB, '项目素材_Project (1)', 'empty.txt')), true);
+    console.log('  ✓ Duplicate folder auto-renamed cleanly to "项目素材_Project (1)"');
+
+    // ===== 4. High-Speed 128 MB Multi-Lane Disk-to-Disk Benchmark =====
+    console.log('\n[4/5] Benchmarking 128 MB file across 6 parallel TCP lanes (disk -> TCP -> CRC32 -> disk)...');
+    const bigFile = path.join(tmpRoot, 'benchmark-128mb.bin');
+    const chunk8 = crypto.randomBytes(8 * 1024 * 1024);
+    const bigHash = crypto.createHash('sha256');
+    const ws = fs.createWriteStream(bigFile);
+    for (let i = 0; i < 16; i++) {
+      // Vary first 4 bytes per block so every block is distinct
+      chunk8.writeUInt32BE(i, 0);
+      bigHash.update(chunk8);
+      if (!ws.write(Buffer.from(chunk8))) {
+        await new Promise((r) => ws.once('drain', r));
+      }
+    }
+    await new Promise((r) => ws.end(r));
+    const expectedBigHash = bigHash.digest('hex');
+
+    const bigTx = await nodeA.engine.sendToPeer(probed, [bigFile]);
+    const bigDone = await waitForStatus(nodeA.engine, bigTx.id, ['completed', 'error'], 60000);
+    assert.strictEqual(bigDone.status, 'completed', `128MB benchmark failed: ${bigDone.error}`);
+    assert.strictEqual(bigDone.verified, true);
+    assert.strictEqual(bigDone.lanes, 6);
+
+    const recvBigFile = path.join(saveB, 'benchmark-128mb.bin');
+    assert.strictEqual(await sha256File(recvBigFile), expectedBigHash, '128MB file SHA-256 mismatch!');
+    const mbps = (bigDone.avgSpeedBps / (1024 * 1024)).toFixed(1);
+    console.log(`  ✓ 128 MB bit-exact transfer verified! Throughput: ${mbps} MB/s (${bigDone.elapsedMs}ms, 6 lanes)`);
+
+    // ===== 5. Reject Flow Test =====
+    console.log('\n[5/5] Testing manual offer reject flow...');
+    nodeB.settings.autoAccept = false;
+    const offerPromise = new Promise((resolve) => nodeB.engine.once('incoming-offer', resolve));
+    const rejTx = await nodeA.engine.sendToPeer(probed, [path.join(srcFolder, 'empty.txt')]);
+    const incomingOffer = await offerPromise;
+    await nodeB.engine.rejectTransfer(incomingOffer.id);
+    const senderRej = await waitForStatus(nodeA.engine, rejTx.id, ['rejected', 'error']);
+    assert.strictEqual(senderRej.status, 'rejected');
+    console.log('  ✓ Manual reject flow verified cleanly');
+
+    console.log('\nALL TESTS PASSED!');
+  } finally {
+    if (nodeA) {
+      await nodeA.discovery.stop().catch(() => {});
+      await nodeA.engine.stop().catch(() => {});
+    }
+    if (nodeB) {
+      await nodeB.discovery.stop().catch(() => {});
+      await nodeB.engine.stop().catch(() => {});
+    }
+    await fsp.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+run().catch((err) => {
+  console.error('\nTEST FAILED:', err);
+  process.exit(1);
+});

@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Build & Release outputs
+dist/
+out/
+release/
+*.dmg
+*.dmg.blockmap
+*.exe
+*.zip
+*.zip.blockmap
+*.AppImage
+*.deb
+
+# OS & Editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Runtime & Temp
+*.log
+.env
+.env.local
+coverage/
