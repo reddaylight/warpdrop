@@ -823,8 +823,24 @@
         renderEmojiPopover();
       });
 
+      // Prevent any internal click (including category switches that rebuild innerHTML) from closing the popover
+      el.emojiPopover?.addEventListener('click', (e) => {
+        e.stopPropagation();
+      });
+
       document.addEventListener('click', (e) => {
-        if (chatState.emojiOpen && !el.emojiPopover.contains(e.target) && e.target !== el.btnToggleEmoji) {
+        if (!chatState.emojiOpen) return;
+        const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+        const insidePopover = path.includes(el.emojiPopover) || el.emojiPopover?.contains(e.target);
+        const onToggleBtn = path.includes(el.btnToggleEmoji) || el.btnToggleEmoji?.contains(e.target);
+        if (!insidePopover && !onToggleBtn) {
+          chatState.emojiOpen = false;
+          renderEmojiPopover();
+        }
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && chatState.emojiOpen) {
           chatState.emojiOpen = false;
           renderEmojiPopover();
         }

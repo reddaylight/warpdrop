@@ -5,6 +5,11 @@ All notable changes to **WarpDrop** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-04
+
+### Fixed
+- **修复 Emoji 表情包窗口切换分类时自动关闭的问题**：阻止表情包弹窗内部点击冒泡，并在外部点击检测中使用 `event.composedPath()`，避免分类栏重绘 `innerHTML` 移除点击节点后误触发外部关闭；同时支持按 `Esc` 快捷关闭表情包窗口。
+
 ## [2.0.0] - 2026-12-04
 
 ### Added (Telegram-Style Ephemeral E2EE LAN Private Chat & Stickers)
