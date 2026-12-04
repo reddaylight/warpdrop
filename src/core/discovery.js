@@ -24,7 +24,8 @@ class DiscoveryService extends EventEmitter {
     this.name = options.name;
     this.platform = options.platform || process.platform;
     this.arch = options.arch || process.arch;
-    this.version = options.version || '1.0.0';
+    this.version = options.version || '2.0.0';
+    this.chatPubKey = options.chatPubKey || '';
     this.transferPort = options.transferPort || DEFAULT_TRANSFER_PORT;
     this.discoveryPort = options.discoveryPort || DEFAULT_DISCOVERY_PORT;
 
@@ -54,7 +55,16 @@ class DiscoveryService extends EventEmitter {
       allIps: ifaces.map((i) => i.address),
       primaryIp: preferred[0]?.address || '127.0.0.1',
       version: this.version,
+      chatPubKey: this.chatPubKey || '',
     };
+  }
+
+  updateChatPubKey(pubKeyB64) {
+    if (!pubKeyB64 || typeof pubKeyB64 !== 'string') return;
+    this.chatPubKey = pubKeyB64;
+    if (this._started) {
+      this.broadcastBeacon('HELLO');
+    }
   }
 
   updateDeviceName(name) {
@@ -168,6 +178,7 @@ class DiscoveryService extends EventEmitter {
       port: info.port,
       ips: info.ips,
       version: info.version,
+      chatPubKey: info.chatPubKey || '',
       ts: Date.now(),
     };
     return Buffer.from(JSON.stringify(payload), 'utf8');
@@ -326,6 +337,7 @@ class DiscoveryService extends EventEmitter {
       port: Number(data.port) || DEFAULT_TRANSFER_PORT,
       discoveryPort: rinfo.port || this.discoveryPort,
       version: String(data.version || '1.0.0'),
+      chatPubKey: String(data.chatPubKey || existing?.chatPubKey || ''),
       lastSeen: now,
       source: existing?.source === 'manual' ? 'manual' : 'lan',
       latencyMs: existing?.latencyMs ?? null,
@@ -336,7 +348,8 @@ class DiscoveryService extends EventEmitter {
       existing.name !== peer.name ||
       existing.ip !== peer.ip ||
       existing.port !== peer.port ||
-      existing.platform !== peer.platform;
+      existing.platform !== peer.platform ||
+      existing.chatPubKey !== peer.chatPubKey;
 
     this.peers.set(peer.id, peer);
 
@@ -449,6 +462,7 @@ class DiscoveryService extends EventEmitter {
           ips: Array.isArray(data.ips) && data.ips.length > 0 ? data.ips : [host],
           port: Number(data.port) || port,
           version: String(data.version || '1.0.0'),
+          chatPubKey: String(data.chatPubKey || ''),
           lastSeen: Date.now(),
           source: markManual ? 'manual' : 'scan',
           latencyMs,

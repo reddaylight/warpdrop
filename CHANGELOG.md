@@ -5,6 +5,25 @@ All notable changes to **WarpDrop** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-04
+
+### Added (Telegram-Style Ephemeral E2EE LAN Private Chat & Stickers)
+- **真·端到端加密 + 纯内存无痕（`src/core/crypto-chat.js`）**：
+  - 零外部依赖（纯 Node.js 原生 `crypto`）：每次启动自动在内存中生成临时 **X25519** 密钥对，通过 **ECDH + HKDF-SHA256** 派生每对设备独立的 256 位密钥，使用 **AES-256-GCM + AAD** 认证加密每一条聊天消息、图片、删除指令与表情回应。
+  - 1v1 会话顶部展示 Telegram 风格 **4 图标安全指纹（SAS）**；支持对端重启换钥后 **1ms 自动协商自愈**。
+  - **聊天记录永不落盘**：全部会话纯内存驻留，退出软件即自动清零全部消息与派生密钥。
+- **Telegram 级双向隐私销毁控制（`src/core/chat-engine.js`）**：
+  - **双向删除任意消息**：无论是自己还是对方发来的消息，均可选择「同时为对方 / 局域网全员彻底删除」，经加密通道毫秒级从双方内存抹除。
+  - **一键清空双方全部记录**：支持「同时清空对方 / 全员聊天历史」。
+  - **定时阅后即焚（Self-Destruct TTL）**：每个会话支持独立设置 `关闭 / 15 秒 / 1 分钟 / 5 分钟 / 30 分钟` 自动销毁，消息气泡实时显示 `🔥` 倒计时，到期自动从双方内存蒸发；系统通知亦隐藏阅后即焚明文。
+- **1v1 私密会话 + 局域网全员加密群聊频道**：
+  - 左侧置顶 **🌐 局域网全员群聊（`lan-room`）** 频道，采用逐对端 X25519 + AES-256-GCM 加密扇出，复用常驻 TCP `ROLE_SIGNAL` 穿透 Windows 公用防火墙，全员群聊也能稳连且抓包不可见。
+  - 左侧设备与群聊卡片新增实时未读红点与最后一条消息摘要。
+- **全套表情包、截图与互动体验（`src/renderer/chat-ui.js`, `src/main/stickers.js`）**：
+  - 内置 5 大分类 **Emoji 面板** + **自定义表情包收藏夹**（支持批量导入本地 PNG/JPG/GIF/WebP 动图，或在聊天气泡图片上点 `⭐` 一键收藏）。
+  - 支持直接 `Cmd/Ctrl + V` **粘贴截图或 GIF**、点击大图灯箱预览、复制图片回剪贴板与另存为文件；顶部 `⚡ 剪贴板秒发` 同时支持文本与截图一键加密秒发。
+  - 支持消息悬停快捷 **Reaction 表情回应**（👍 ❤️ 😂 🔥 🎉 👀）与 **引用回复**；气泡内完整保留 **Markdown / SQL / JSON / YAML / Shell / 代码** 实时高亮、一键美化、全屏阅读与另存为文件。
+
 ## [1.5.0] - 2026-12-03
 
 ### Added (Instant Cross-Device Text & Code Transfer)

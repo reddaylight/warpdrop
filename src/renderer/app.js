@@ -2,6 +2,7 @@
 
 const api = window.warpdrop;
 const textParser = window.WarpTextParser;
+const chatUI = window.WarpChatUI;
 
 const state = {
   local: null,
@@ -9,11 +10,10 @@ const state = {
   peers: [],
   selectedPeerId: null,
   transfers: new Map(),
-  activeMode: 'files', // 'files' | 'text'
-  composerPreview: false,
+  activeMode: 'files', // 'files' | 'text' (E2EE Private Chat)
   cardViewMode: new Map(), // transferId -> 'rendered' | 'raw'
   cardFormatOverride: new Map(), // transferId -> format string
-  viewerTransferId: null,
+  viewerDoc: null, // unified doc for Fullscreen Reader (transfer or chat message)
   viewerMode: 'rendered', // 'rendered' | 'raw'
 };
 
@@ -52,20 +52,8 @@ const el = {
   btnSendFiles: document.getElementById('btnSendFiles'),
   btnSendFolders: document.getElementById('btnSendFolders'),
   engineSpecs: document.getElementById('engineSpecs'),
-  textComposer: document.getElementById('textComposer'),
-  composerTarget: document.getElementById('composerTarget'),
-  detectedFormatBadge: document.getElementById('detectedFormatBadge'),
-  textFormatSelect: document.getElementById('textFormatSelect'),
-  btnComposerEdit: document.getElementById('btnComposerEdit'),
-  btnComposerPreview: document.getElementById('btnComposerPreview'),
-  textInput: document.getElementById('textInput'),
-  textLivePreview: document.getElementById('textLivePreview'),
-  textCounter: document.getElementById('textCounter'),
-  btnPasteClip: document.getElementById('btnPasteClip'),
-  btnFormatText: document.getElementById('btnFormatText'),
-  btnClearText: document.getElementById('btnClearText'),
-  btnSendText: document.getElementById('btnSendText'),
-  sendShortcutHint: document.getElementById('sendShortcutHint'),
+  transfersSection: document.getElementById('transfersSection'),
+  contentSection: document.querySelector('.content'),
   btnClearFinished: document.getElementById('btnClearFinished'),
   transferList: document.getElementById('transferList'),
   connectModal: document.getElementById('connectModal'),
@@ -255,8 +243,12 @@ function renderPeers() {
   }
 
   el.peerList.innerHTML = '';
+  const activeChatRoomId = chatUI?.getActiveRoomId?.();
   for (const peer of state.peers) {
-    const isSelected = peer.id === state.selectedPeerId;
+    const isSelected =
+      state.activeMode === 'text'
+        ? activeChatRoomId === `dm:${peer.id}`
+        : peer.id === state.selectedPeerId;
     const card = document.createElement('div');
     card.className = `peer-card${isSelected ? ' selected' : ''}`;
     card.dataset.peerId = peer.id;
@@ -264,23 +256,34 @@ function renderPeers() {
     const osClass = peer.platform === 'darwin' ? 'mac' : peer.platform === 'win32' ? 'win' : '';
     const tagClass = peer.source === 'manual' ? 'manual' : '';
     const tagText = peer.source === 'manual' ? '直连' : getPlatformLabel(peer.platform);
+    const unread = chatUI ? chatUI.getUnreadForPeer(peer.id) : 0;
+    const preview = chatUI ? chatUI.getLastPreviewForPeer(peer.id) : '';
+    const unreadHtml = unread > 0 ? `<span class="unread-badge">${unread > 99 ? '99+' : unread}</span>` : '';
+    const subLineHtml = preview
+      ? `<div class="peer-chat-preview">${escapeHtml(preview)}</div>`
+      : '';
 
     card.innerHTML = `
       <div class="peer-avatar ${osClass}">${getPlatformIcon(peer.platform)}</div>
       <div class="peer-info">
         <div class="peer-name-row">
           <span class="peer-name">${escapeHtml(peer.name)}</span>
+          ${unreadHtml}
         </div>
         <div class="peer-meta">
           <span class="peer-ip">${escapeHtml(peer.ip)}</span>
           <span class="peer-tag ${tagClass}">${escapeHtml(tagText)}</span>
         </div>
+        ${subLineHtml}
       </div>
       <div class="peer-drop-hint">松开立即发送至此设备</div>
     `;
 
     card.addEventListener('click', () => {
       state.selectedPeerId = peer.id;
+      if (state.activeMode === 'text' && chatUI) {
+        chatUI.selectRoom(`dm:${peer.id}`, true);
+      }
       renderPeers();
     });
 
@@ -300,6 +303,7 @@ function renderPeers() {
       e.stopPropagation();
       card.classList.remove('drag-over');
       state.selectedPeerId = peer.id;
+      if (state.activeMode === 'text') setActiveMode('files');
       renderPeers();
       const paths = extractDroppedPaths(e.dataTransfer);
       startTransferToPeer(peer.id, paths);
@@ -308,6 +312,7 @@ function renderPeers() {
     el.peerList.appendChild(card);
   }
 
+  chatUI?.onPeersUpdated?.();
   renderDropzoneState();
 }
 
@@ -318,21 +323,16 @@ function renderDropzoneState() {
   el.dropzone.classList.toggle('ready', ready);
   el.btnSendFiles.disabled = !ready;
   el.btnSendFolders.disabled = !ready;
-  if (el.btnQuickClipSend) el.btnQuickClipSend.disabled = !ready;
-  if (el.btnSendText) el.btnSendText.disabled = !ready || !el.textInput?.value.trim();
+  if (el.btnQuickClipSend) {
+    el.btnQuickClipSend.disabled = state.activeMode === 'files' && !ready;
+  }
 
   if (peer) {
     el.dropzoneTitle.innerHTML = `拖拽文件或文件夹，极速发送给 <span class="target-highlight">${escapeHtml(peer.name)}</span>`;
     el.dropzoneSubtitle.textContent = `目标地址 ${peer.ip}:${peer.port} · 完整保留目录结构，大文件自动多通道并行分片`;
-    if (el.composerTarget) {
-      el.composerTarget.innerHTML = `发送文本给 <span class="target-highlight">${escapeHtml(peer.name)}</span> (${escapeHtml(peer.ip)})`;
-    }
   } else {
     el.dropzoneTitle.textContent = '等待发现同一 Wi-Fi 下的设备';
     el.dropzoneSubtitle.textContent = '在另一台 Mac / Windows 上启动 WarpDrop 后将自动出现，也可点击右上角「连接 IP」直连';
-    if (el.composerTarget) {
-      el.composerTarget.textContent = '等待发现同一 Wi-Fi 下的设备';
-    }
   }
 }
 
@@ -776,221 +776,113 @@ el.transferList.addEventListener('click', async (e) => {
   }
 });
 
-// ==================== Text / Code Composer & Fullscreen Reader ====================
-
-if (el.sendShortcutHint) {
-  el.sendShortcutHint.textContent = api.platform === 'darwin' ? '⌘↵' : 'Ctrl↵';
-}
+// ==================== Mode Switcher, Ephemeral Private Chat & Fullscreen Reader ====================
 
 function setActiveMode(mode) {
   state.activeMode = mode === 'text' ? 'text' : 'files';
-  const isText = state.activeMode === 'text';
-  el.tabModeFiles?.classList.toggle('active', !isText);
-  el.tabModeText?.classList.toggle('active', isText);
-  el.tabModeFiles?.setAttribute('aria-selected', String(!isText));
-  el.tabModeText?.setAttribute('aria-selected', String(isText));
-  el.dropzone.hidden = isText;
-  el.textComposer.hidden = !isText;
-  if (isText) {
-    updateComposerStatus();
-    if (!state.composerPreview) setTimeout(() => el.textInput?.focus(), 30);
-  }
+  const isChat = state.activeMode === 'text';
+  el.tabModeFiles?.classList.toggle('active', !isChat);
+  el.tabModeText?.classList.toggle('active', isChat);
+  el.tabModeFiles?.setAttribute('aria-selected', String(!isChat));
+  el.tabModeText?.setAttribute('aria-selected', String(isChat));
+  el.dropzone.hidden = isChat;
+  if (el.transfersSection) el.transfersSection.hidden = isChat;
+  el.contentSection?.classList.toggle('chat-mode', isChat);
+  chatUI?.setVisible(isChat);
+  renderPeers();
+  renderDropzoneState();
 }
 
-function updateComposerStatus() {
-  const raw = el.textInput?.value || '';
-  const selectedFmt = el.textFormatSelect?.value || 'auto';
-  const effectiveFmt = selectedFmt === 'auto' ? textParser.detectFormat(raw) : selectedFmt;
-  const meta = textParser.FORMAT_META[effectiveFmt] || textParser.FORMAT_META.text;
-
-  if (el.detectedFormatBadge) {
-    el.detectedFormatBadge.className = `fmt-badge fmt-${meta.badge}`;
-    el.detectedFormatBadge.textContent = raw.trim()
-      ? (selectedFmt === 'auto' ? `已识别: ${meta.label}` : meta.label)
-      : '自动识别';
-  }
-
-  const lines = raw ? raw.split(/\r?\n/).length : 0;
-  if (el.textCounter) {
-    el.textCounter.textContent = `${raw.length} 字符 · ${lines} 行`;
-  }
-  if (el.btnFormatText) {
-    el.btnFormatText.disabled = !raw.trim() || !meta.canFormat;
-  }
-  if (el.btnSendText) {
-    el.btnSendText.disabled = !state.selectedPeerId || !raw.trim();
-  }
-  if (state.composerPreview && el.textLivePreview) {
-    el.textLivePreview.innerHTML = raw.trim()
-      ? textParser.renderPreview(raw, selectedFmt).html
-      : `<div class="empty-transfers">暂无内容可预览</div>`;
-  }
-}
-
-function setComposerPreview(previewOn) {
-  state.composerPreview = Boolean(previewOn);
-  el.btnComposerEdit?.classList.toggle('active', !state.composerPreview);
-  el.btnComposerPreview?.classList.toggle('active', state.composerPreview);
-  el.textInput.hidden = state.composerPreview;
-  el.textLivePreview.hidden = !state.composerPreview;
-  updateComposerStatus();
-}
-
-async function sendCurrentText() {
-  const raw = el.textInput?.value || '';
-  if (!raw.trim()) {
-    showToast('请先输入或粘贴要发送的文本内容', true);
-    return;
-  }
-  if (!state.selectedPeerId) {
-    showToast('当前尚未发现可发送的目标设备', true);
-    return;
-  }
-  const format = el.textFormatSelect?.value || 'auto';
-  el.btnSendText.disabled = true;
-  try {
-    const res = await api.sendText(state.selectedPeerId, raw, format);
-    if (res) {
-      state.transfers.set(res.id, res);
-      renderTransfers();
-      el.textInput.value = '';
-      setComposerPreview(false);
-      showToast('文本已秒传至对方设备');
-    }
-  } catch (err) {
-    showToast(err.message || '发送文本失败', true);
-  } finally {
-    updateComposerStatus();
-  }
-}
-
-async function saveTransferTextToFile(t) {
-  const fmt = getEffectiveTextFormat(t);
+async function saveTextStringToFile(text, fmtHint) {
+  const fmt = fmtHint && fmtHint !== 'auto' ? fmtHint : textParser.detectFormat(text || '');
   const meta = textParser.FORMAT_META[fmt] || textParser.FORMAT_META.text;
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
   const defaultName = `warpdrop_${stamp}${meta.ext}`;
-  const res = await api.saveTextAsFile(t.text || '', defaultName);
+  const res = await api.saveTextAsFile(text || '', defaultName);
   if (res?.saved) {
     showToast(`已保存文件：${res.filePath}`);
   }
 }
 
+async function saveTransferTextToFile(t) {
+  await saveTextStringToFile(t.text || '', getEffectiveTextFormat(t));
+}
+
 function renderTextViewer() {
-  const t = state.transfers.get(state.viewerTransferId);
-  if (!t) return;
-  const fmt = getEffectiveTextFormat(t);
-  const preview = textParser.renderPreview(t.text || '', fmt);
-  const lines = String(t.text || '').split(/\r?\n/).length;
+  const doc = state.viewerDoc;
+  if (!doc) return;
+  const effectiveFmt = doc.format && doc.format !== 'auto' ? doc.format : textParser.detectFormat(doc.text || '');
+  const preview = textParser.renderPreview(doc.text || '', effectiveFmt);
+  const lines = String(doc.text || '').split(/\r?\n/).length;
 
   el.viewerFormatBadge.className = `fmt-badge fmt-${preview.meta.badge}`;
   el.viewerFormatBadge.textContent = preview.meta.label;
-  el.viewerTitle.textContent = t.title || '文本详情';
-  el.viewerMeta.textContent = `${String(t.text || '').length} 字符 · ${lines} 行 · ${t.peer?.name || ''}`;
-  el.viewerFormatSelect.value = state.cardFormatOverride.get(t.id) || t.textFormat || 'auto';
+  el.viewerTitle.textContent = doc.title || '文本详情';
+  el.viewerMeta.textContent = `${String(doc.text || '').length} 字符 · ${lines} 行 · ${doc.peerName || ''}`;
+  el.viewerFormatSelect.value = doc.format || 'auto';
   el.btnViewerFormat.disabled = !preview.meta.canFormat;
   el.btnViewerRendered.classList.toggle('active', state.viewerMode === 'rendered');
   el.btnViewerRaw.classList.toggle('active', state.viewerMode === 'raw');
 
   el.viewerBody.innerHTML =
     state.viewerMode === 'raw'
-      ? `<pre class="code-block"><code>${escapeHtml(t.text || '')}</code></pre>`
+      ? `<pre class="code-block"><code>${escapeHtml(doc.text || '')}</code></pre>`
       : preview.html;
+}
+
+function openCustomTextViewer(doc) {
+  if (!doc) return;
+  state.viewerDoc = doc;
+  state.viewerMode = 'rendered';
+  renderTextViewer();
+  openModal(el.textViewerModal);
 }
 
 function openTextViewer(transferId) {
   const t = state.transfers.get(transferId);
   if (!t || t.kind !== 'text') return;
-  state.viewerTransferId = transferId;
   state.viewerMode = state.cardViewMode.get(transferId) || 'rendered';
+  state.viewerDoc = {
+    id: t.id,
+    title: t.title || '文本详情',
+    text: t.text || '',
+    format: state.cardFormatOverride.get(t.id) || t.textFormat || 'auto',
+    peerName: t.peer?.name || '',
+    onUpdateText: (nextText) => {
+      t.text = nextText;
+      renderTransfers();
+    },
+    onUpdateFormat: (nextFmt) => {
+      state.cardFormatOverride.set(t.id, nextFmt);
+      renderTransfers();
+    },
+  };
   renderTextViewer();
   openModal(el.textViewerModal);
 }
 
 el.tabModeFiles?.addEventListener('click', () => setActiveMode('files'));
-el.tabModeText?.addEventListener('click', () => setActiveMode('text'));
+el.tabModeText?.addEventListener('click', () => {
+  setActiveMode('text');
+  if (state.selectedPeerId && chatUI?.getActiveRoomId() !== chatUI?.LAN_ROOM_ID) {
+    chatUI.selectRoom(`dm:${state.selectedPeerId}`, true);
+  }
+});
 
 el.btnQuickClipSend?.addEventListener('click', async () => {
-  if (!state.selectedPeerId) {
-    showToast('请先选择目标设备', true);
-    return;
-  }
-  const clip = await api.readClipboardText();
-  if (!clip || !clip.trim()) {
-    showToast('系统剪贴板中没有文本内容', true);
-    return;
-  }
   el.btnQuickClipSend.disabled = true;
   try {
-    const res = await api.sendText(state.selectedPeerId, clip, 'auto');
-    if (res) {
-      state.transfers.set(res.id, res);
-      renderTransfers();
-      const fmt = textParser.detectFormat(clip);
-      const label = textParser.FORMAT_META[fmt]?.label || '文本';
-      showToast(`已将剪贴板内容 (${label}) 秒传给对方`);
+    const sentRoomId = await chatUI.quickClipboardSend(state.selectedPeerId);
+    if (sentRoomId && state.activeMode !== 'text') {
+      setActiveMode('text');
+      chatUI.selectRoom(sentRoomId, true);
     }
   } catch (err) {
-    showToast(err.message || '剪贴板发送失败', true);
+    showToast(err.message || '剪贴板加密发送失败', true);
   } finally {
-    el.btnQuickClipSend.disabled = !state.selectedPeerId;
+    renderDropzoneState();
   }
 });
-
-el.textInput?.addEventListener('input', updateComposerStatus);
-el.textFormatSelect?.addEventListener('change', updateComposerStatus);
-el.btnComposerEdit?.addEventListener('click', () => setComposerPreview(false));
-el.btnComposerPreview?.addEventListener('click', () => setComposerPreview(true));
-
-el.textInput?.addEventListener('keydown', (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-    e.preventDefault();
-    sendCurrentText();
-    return;
-  }
-  if (e.key === 'Tab') {
-    e.preventDefault();
-    const start = el.textInput.selectionStart;
-    const end = el.textInput.selectionEnd;
-    el.textInput.value = `${el.textInput.value.slice(0, start)}  ${el.textInput.value.slice(end)}`;
-    el.textInput.selectionStart = el.textInput.selectionEnd = start + 2;
-    updateComposerStatus();
-  }
-});
-
-el.btnPasteClip?.addEventListener('click', async () => {
-  const clip = await api.readClipboardText();
-  if (!clip) {
-    showToast('剪贴板为空', true);
-    return;
-  }
-  el.textInput.value = clip;
-  updateComposerStatus();
-  showToast('已粘贴系统剪贴板内容');
-});
-
-el.btnFormatText?.addEventListener('click', () => {
-  const raw = el.textInput.value;
-  if (!raw.trim()) return;
-  try {
-    const res = textParser.formatText(raw, el.textFormatSelect.value);
-    if (res.ok) {
-      el.textInput.value = res.text;
-      updateComposerStatus();
-      showToast(`已完成 ${res.format.toUpperCase()} 格式化`);
-    } else {
-      showToast(res.reason, true);
-    }
-  } catch (err) {
-    showToast(`格式化失败：${err.message}`, true);
-  }
-});
-
-el.btnClearText?.addEventListener('click', () => {
-  el.textInput.value = '';
-  setComposerPreview(false);
-});
-
-el.btnSendText?.addEventListener('click', sendCurrentText);
 
 // Fullscreen Viewer Events
 el.btnViewerRendered?.addEventListener('click', () => {
@@ -1002,20 +894,20 @@ el.btnViewerRaw?.addEventListener('click', () => {
   renderTextViewer();
 });
 el.viewerFormatSelect?.addEventListener('change', () => {
-  if (!state.viewerTransferId) return;
-  state.cardFormatOverride.set(state.viewerTransferId, el.viewerFormatSelect.value);
+  if (!state.viewerDoc) return;
+  state.viewerDoc.format = el.viewerFormatSelect.value;
+  state.viewerDoc.onUpdateFormat?.(state.viewerDoc.format);
   renderTextViewer();
-  renderTransfers();
 });
 el.btnViewerFormat?.addEventListener('click', () => {
-  const t = state.transfers.get(state.viewerTransferId);
-  if (!t?.text) return;
+  const doc = state.viewerDoc;
+  if (!doc?.text) return;
   try {
-    const res = textParser.formatText(t.text, getEffectiveTextFormat(t));
+    const res = textParser.formatText(doc.text, doc.format);
     if (res.ok) {
-      t.text = res.text;
+      doc.text = res.text;
+      doc.onUpdateText?.(res.text);
       renderTextViewer();
-      renderTransfers();
       showToast(`已完成 ${res.format.toUpperCase()} 美化`);
     }
   } catch (err) {
@@ -1023,24 +915,17 @@ el.btnViewerFormat?.addEventListener('click', () => {
   }
 });
 el.btnViewerSave?.addEventListener('click', async () => {
-  const t = state.transfers.get(state.viewerTransferId);
-  if (t?.text) await saveTransferTextToFile(t);
+  const doc = state.viewerDoc;
+  if (doc?.text) await saveTextStringToFile(doc.text, doc.format);
 });
 el.btnViewerCopy?.addEventListener('click', async () => {
-  const t = state.transfers.get(state.viewerTransferId);
-  if (t?.text) {
-    await api.copyText(t.text);
+  const doc = state.viewerDoc;
+  if (doc?.text) {
+    await api.copyText(doc.text);
     showToast('已复制全文到剪贴板');
   }
 });
 el.viewerBody?.addEventListener('click', (e) => {
-  const extLink = e.target.closest('[data-external-url]');
-  if (extLink) {
-    e.preventDefault();
-    api.openExternalUrl(extLink.dataset.externalUrl);
-  }
-});
-el.textLivePreview?.addEventListener('click', (e) => {
   const extLink = e.target.closest('[data-external-url]');
   if (extLink) {
     e.preventDefault();
@@ -1431,6 +1316,29 @@ el.btnRecheckHealth?.addEventListener('click', async () => {
 
 // ==================== Bootstrap ====================
 
+chatUI.init({
+  api,
+  textParser,
+  showToast,
+  openModal,
+  closeModal,
+  escapeHtml,
+  getPlatformIcon,
+  getPeers: () => state.peers,
+  getLocal: () => state.local,
+  getSelectedPeerId: () => state.selectedPeerId,
+  enterChatMode: () => {
+    if (state.activeMode !== 'text') setActiveMode('text');
+  },
+  onRoomSelected: () => {
+    renderPeers();
+  },
+  onPeersDecorateNeeded: () => {
+    renderPeers();
+  },
+  openTextReader: (doc) => openCustomTextViewer(doc),
+});
+
 async function bootstrap() {
   const initial = await api.getState();
   state.local = initial.local;
@@ -1440,6 +1348,7 @@ async function bootstrap() {
   for (const t of initial.transfers || []) {
     state.transfers.set(t.id, t);
   }
+  chatUI.syncInitial(initial.chat, initial.stickers);
   renderLocalHeader();
   renderPeers();
   renderTransfers();

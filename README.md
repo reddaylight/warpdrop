@@ -7,7 +7,7 @@
   <br />
 
   <h1>WarpDrop</h1>
-  <p><strong>AirDrop-like LAN file, folder, and formatted code/text transfer between macOS &amp; Windows — engineered for multi-lane speed and strict firewalls.</strong></p>
+  <p><strong>Blazing-fast 8-lane LAN file/folder transfer &amp; Telegram-style zero-trace X25519 E2EE private chat for macOS &amp; Windows.</strong></p>
 
   <p>
     <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
@@ -47,7 +47,7 @@ If you work daily across **Mac and Windows** on the same Wi-Fi, you have probabl
 | **Transfer Engine** | **8-lane parallel TCP** (up to 12) + double-buffered prefetch & 4-way pipelined async disk I/O | Single TCP / HTTP stream | Cloud upload + download bottleneck |
 | **Strict Windows Public Firewall** | **Works out-of-the-box** via persistent outbound `ROLE_SIGNAL` Reverse-Connect + NSIS auto-firewall installer | Frequently fails Mac → Win until manual firewall setup | Needs Internet & login |
 | **Nested Folders & Tiny Files** | Hot-lane pipelining (> 8,000 files/s), preserves empty folders, 0B files & mtimes | Slow per-file handshake or manual ZIP required | Often rejects folders |
-| **Formatted Text & Code Transfer** | **Built-in Markdown, SQL, JSON, YAML, Shell & Code** auto-detection, syntax highlighting, **SQL/JSON beautifier**, clipboard quick-send & save-as-file | Plain text only (or file-only) | Breaks indentation & formatting |
+| **Formatted Text, Code &amp; Private LAN Chat** | **Telegram-style X25519 + AES-256-GCM E2EE ephemeral chat** (1v1 + LAN group room), **delete ANY message for both**, burn-after-reading TTL, **Emoji / GIF stickers &amp; reactions**, plus **Markdown / SQL / JSON** highlighting &amp; beautifier | Plain text only (or file-only, no E2EE chat) | Cloud-stored history, breaks formatting |
 | **Mid-Transfer Cancel Safety** | Instant cancel on either side + **auto-deletes partial files/folders** | Often leaves corrupt partial files | N/A |
 | **Privacy & Bloat** | **100% local LAN P2P**, hardware CRC32 per chunk, **0 runtime npm dependencies** | Varies | Third-party servers, size limits |
 
@@ -60,10 +60,10 @@ Drag and drop multi-GB files or entire project directories onto the main drop zo
 
 <img src="docs/images/preview-files.png" alt="WarpDrop File & Folder Turbo Transfer" width="100%" />
 
-### 2. Instant Text & Code Transfer (`⚡ Clipboard Quick-Send` + SQL / JSON Beautifier)
-Switch to **Text / Code** mode (or hit **`⚡ 剪贴板秒发`** from anywhere) to transfer up to **16 MB** of UTF-8 text with CRC32 verification. Live auto-detection highlights **SQL**, **Markdown**, **JSON**, **YAML**, **Shell**, **Code**, and **URLs** with zero external libraries.
+### 2. Telegram-Style Zero-Trace E2EE Private Chat, Stickers &amp; SQL/Markdown Rendering
+Switch to **Private Chat / Code** (1v1 encrypted rooms + pinned **LAN-Wide Encrypted Group Room**) or hit **`⚡ 剪贴板秒发`** to send text or screenshots immediately. Every packet is end-to-end encrypted with ephemeral **X25519 + AES-256-GCM** (pure RAM — zero disk history), with **Delete Any Message for Both**, **Clear History for Both**, **Self-Destruct TTL countdown (`🔥`)**, **Emoji / Custom GIF Sticker Packs**, **Quick Reactions**, and inline **Markdown / SQL / JSON** highlighting &amp; beautifying.
 
-<img src="docs/images/preview-text.png" alt="WarpDrop Instant Text & SQL Preview" width="100%" />
+<img src="docs/images/preview-text.png" alt="WarpDrop Telegram-Style E2EE Private Chat & SQL Highlighting" width="100%" />
 
 ### 3. Fullscreen Markdown & Code Reader
 Expand any received snippet into a distraction-free reader with rendered tables, task lists, nested syntax-highlighted code blocks, raw/rendered toggle, one-click beautify, copy, and format-aware **Save as File** (`.md`, `.sql`, `.json`, `.yml`, `.sh`, `.txt`).
@@ -118,11 +118,11 @@ On Windows Public Wi-Fi, Windows Defender Firewall silently drops inbound TCP `4
 - **Double-buffered read-ahead prefetch** on sender + **4-way pipelined async `pwrite`** per lane on receiver (`UV_THREADPOOL_SIZE=32`, `4 MB` socket buffers, `truncate()` pre-allocation).
 - **21-byte binary frame header + native C++ `zlib.crc32`** per chunk, bounded LRU file handle pools (`ReadFilePool` / `WriteFilePool`), strict path-traversal & Windows reserved-name sanitization, and automatic duplicate renaming (`name (1)`).
 
-### 4. Built-in Zero-Dependency Text & Code Parser
-- Single-pass tokenizers & formatters in vanilla JS ([src/renderer/text-parser.js](src/renderer/text-parser.js)) — **zero external runtime npm dependencies**.
-- Supports **Markdown**, **SQL** (with string/comment-safe SQL pretty-printer), **JSON** (with pretty-printer), **YAML**, **Shell**, **Code**, **URL**, and **Plain Text**.
-- Strict XSS defense: escapes raw HTML tags and rejects non-`http(s)://` links.
-- Optional **Auto-copy incoming text to clipboard** setting (off by default for privacy).
+### 4. Ephemeral X25519 + AES-256-GCM E2EE Chat &amp; Zero-Dep Code Parser
+- **Forward-secret in-RAM encryption** ([src/core/crypto-chat.js](src/core/crypto-chat.js), [src/core/chat-engine.js](src/core/chat-engine.js)): fresh X25519 keypair per launch, HKDF-SHA256 pairwise keys, AES-256-GCM with AAD, Telegram-style 4-emoji safety fingerprint, and 1ms transparent key-rotation recovery.
+- **Telegram-grade privacy controls**: chat history lives **strictly in RAM** (exiting wipes everything), **delete ANY message (own or peer's) for everyone**, **clear entire conversation for everyone**, and **per-room self-destruct timers** (`15s / 1m / 5m / 30m`).
+- **LAN-wide encrypted group channel (`lan-room`)**: pairwise E2EE fan-out over the firewall-proof TCP control channel — works through strict Windows Public Firewalls and prevents Wi-Fi packet sniffing.
+- **Emoji, GIF Stickers &amp; Formatted Code**: built-in Emoji picker, paste screenshots/GIFs directly, favorite custom stickers pack, quick message reactions, quote replies, plus zero-dep XSS-safe **Markdown / SQL / JSON / YAML / Shell / Code** rendering &amp; SQL/JSON pretty-printing ([src/renderer/text-parser.js](src/renderer/text-parser.js)).
 
 ---
 

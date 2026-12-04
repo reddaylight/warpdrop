@@ -1,8 +1,8 @@
 {
   "name": "warpdrop",
   "productName": "WarpDrop",
-  "version": "1.5.0",
-  "description": "High-speed cross-platform LAN file, folder, and formatted text/code transfer app for macOS and Windows",
+  "version": "2.0.0",
+  "description": "High-speed cross-platform LAN file/folder transfer & zero-trace X25519 E2EE private chat app for macOS and Windows",
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",

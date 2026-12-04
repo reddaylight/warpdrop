@@ -11,6 +11,9 @@ const path = require('path');
 
 const { DiscoveryService } = require('../src/core/discovery');
 const { TransferEngine } = require('../src/core/transfer');
+const { ChatEngine, LAN_ROOM_ID, dmRoomId } = require('../src/core/chat-engine');
+const { ChatCrypto } = require('../src/core/crypto-chat');
+const { StickerStore } = require('../src/main/stickers');
 const { sanitizeRelativePath, fastCrc32, formatBytes } = require('../src/core/utils');
 const textParser = require('../src/renderer/text-parser');
 
@@ -73,6 +76,14 @@ async function createNode(name, platform, saveDir, autoAccept = true) {
     requestReverseConnect: (peer, transferId) => discovery.sendReverseConnectRequest(peer, transferId),
   });
 
+  const chat = new ChatEngine({
+    getLocalInfo: () => discovery.getLocalInfo(),
+    getPeers: () => discovery.getPeers(),
+    sendChatPacket: (peer, packet) => engine.sendChatPacket(peer, packet),
+  });
+  engine.setChatPacketHandler((msg, meta) => chat.handleIncomingPacket(msg, meta));
+  discovery.updateChatPubKey(chat.getPublicKeyB64());
+
   const boundPort = await engine.start();
   discovery.updateTransferPort(boundPort);
   await discovery.start();
@@ -81,7 +92,11 @@ async function createNode(name, platform, saveDir, autoAccept = true) {
     engine.handleReverseConnectRequest(req);
   });
 
-  return { id, name, discovery, engine, settings, port: boundPort };
+  discovery.on('peers-changed', (peers) => {
+    chat.syncPeers(peers);
+  });
+
+  return { id, name, discovery, engine, chat, settings, port: boundPort };
 }
 
 async function run() {
@@ -93,7 +108,7 @@ async function run() {
 
   try {
     // ===== 1. Path sanitization & CRC32 tests =====
-    console.log('\n[1/9] Testing path sanitization & CRC32...');
+    console.log('\n[1/11] Testing path sanitization & CRC32...');
     assert.throws(() => sanitizeRelativePath('../../etc/passwd'));
     assert.throws(() => sanitizeRelativePath('foo/../../bar'));
     assert.strictEqual(sanitizeRelativePath('设计稿/最终版/file:1*2?.txt'), '设计稿/最终版/file_1_2_.txt');
@@ -109,7 +124,7 @@ async function run() {
     console.log('  ✓ Path security & CRC32 passed');
 
     // ===== 2. Two-Node Discovery & Direct TCP Probe =====
-    console.log('\n[2/9] Testing cross-platform discovery & TCP direct probe...');
+    console.log('\n[2/11] Testing cross-platform discovery & TCP direct probe...');
     const saveA = path.join(tmpRoot, 'recv-mac');
     const saveB = path.join(tmpRoot, 'recv-win');
     await fsp.mkdir(saveA, { recursive: true });
@@ -149,7 +164,7 @@ async function run() {
     console.log(`  ✓ Direct TCP probe succeeded (${probed.latencyMs}ms): ${probed.name} @ 127.0.0.1:${probed.port}`);
 
     // ===== 3. Complex Folder Transfer (300 small files + empty dirs + 0B file + 6MB file + collision test) =====
-    console.log('\n[3/9] Testing nested folder transfer + small-file pipeline + duplicate naming...');
+    console.log('\n[3/11] Testing nested folder transfer + small-file pipeline + duplicate naming...');
     const srcFolder = path.join(tmpRoot, '项目素材_Project');
     await fsp.mkdir(path.join(srcFolder, 'subA', 'deep'), { recursive: true });
     await fsp.mkdir(path.join(srcFolder, 'empty-dir', 'nested-empty'), { recursive: true });
@@ -201,7 +216,7 @@ async function run() {
     console.log('  ✓ Duplicate folder auto-renamed cleanly to "项目素材_Project (1)"');
 
     // ===== 4. High-Speed 128 MB Multi-Lane Disk-to-Disk Benchmark =====
-    console.log('\n[4/9] Benchmarking 128 MB file across 6 parallel TCP lanes (disk -> TCP -> CRC32 -> disk)...');
+    console.log('\n[4/11] Benchmarking 128 MB file across 6 parallel TCP lanes (disk -> TCP -> CRC32 -> disk)...');
     const bigFile = path.join(tmpRoot, 'benchmark-128mb.bin');
     const chunk8 = crypto.randomBytes(8 * 1024 * 1024);
     const bigHash = crypto.createHash('sha256');
@@ -229,7 +244,7 @@ async function run() {
     console.log(`  ✓ 128 MB bit-exact transfer verified! Throughput: ${mbps} MB/s (${bigDone.elapsedMs}ms, 6 lanes)`);
 
     // ===== 5. Reject Flow Test =====
-    console.log('\n[5/9] Testing manual offer reject flow...');
+    console.log('\n[5/11] Testing manual offer reject flow...');
     nodeB.settings.autoAccept = false;
     const offerPromise = new Promise((resolve) => nodeB.engine.once('incoming-offer', resolve));
     const rejTx = await nodeA.engine.sendToPeer(probed, [path.join(srcFolder, 'empty.txt')]);
@@ -240,7 +255,7 @@ async function run() {
     console.log('  ✓ Manual reject flow verified cleanly');
 
     // ===== 6. True TCP ROLE_SIGNAL Reverse-Connect (ZERO UDP + Simulated Blocked Inbound Windows Firewall) =====
-    console.log('\n[6/9] Testing persistent TCP ROLE_SIGNAL reverse-connect (ZERO UDP, blocked inbound TCP)...');
+    console.log('\n[6/11] Testing persistent TCP ROLE_SIGNAL reverse-connect (ZERO UDP, blocked inbound TCP)...');
     nodeB.settings.autoAccept = true;
     const revFile = path.join(tmpRoot, 'reverse-32mb.bin');
     const revBuf = crypto.randomBytes(32 * 1024 * 1024 + 512);
@@ -288,7 +303,7 @@ async function run() {
     console.log(`  ✓ TCP ROLE_SIGNAL Reverse-Connect verified! Throughput: ${revMbps} MB/s (${revDone.elapsedMs}ms, 6 reverse lanes, ZERO UDP)`);
 
     // ===== 7. Mid-Transfer Receiver Cancel + Automatic Partial File & Folder Deletion =====
-    console.log('\n[7/9] Testing mid-transfer cancel & partial file/folder deletion on receiver...');
+    console.log('\n[7/11] Testing mid-transfer cancel & partial file/folder deletion on receiver...');
     nodeB.settings.autoAccept = true;
 
     // Use the already-generated 128 MB benchmark file so even fast CI runners are mid-transfer when cancelled
@@ -321,7 +336,7 @@ async function run() {
     console.log('  ✓ Mid-transfer receiver cancel stopped both sides cleanly & deleted partial file from disk!');
 
     // ===== 8. Instant Text / Code Transfer (Direct + Firewall-Blocked TCP ROLE_SIGNAL Reverse-Connect) =====
-    console.log('\n[8/9] Testing instant text transfer (Direct & TCP ROLE_SIGNAL Reverse-Connect)...');
+    console.log('\n[8/11] Testing instant text transfer (Direct & TCP ROLE_SIGNAL Reverse-Connect)...');
     const sampleMd = [
       '# WarpDrop v1.5 发布检查清单',
       '',
@@ -383,7 +398,7 @@ async function run() {
     console.log('  ✓ Firewall-proof TCP ROLE_SIGNAL Reverse-Connect text transfer verified (ZERO UDP)');
 
     // ===== 9. Format Auto-Detection, SQL/JSON Formatting, Markdown Rendering & XSS Safety =====
-    console.log('\n[9/9] Testing text format auto-detection, SQL/JSON beautifiers, Markdown renderer & XSS defense...');
+    console.log('\n[9/11] Testing text format auto-detection, SQL/JSON beautifiers, Markdown renderer & XSS defense...');
     assert.strictEqual(textParser.detectFormat(sampleMd), 'markdown');
     assert.strictEqual(textParser.detectFormat(sampleSql), 'sql');
     assert.strictEqual(textParser.detectFormat('{"name":"WarpDrop","lanes":8,"features":["md","sql"]}'), 'json');
@@ -436,13 +451,178 @@ async function run() {
     assert.ok(!/javascript:/i.test(mdPreview.html), 'javascript: URI MUST be blocked');
     console.log('  ✓ Format auto-detection, SQL/JSON beautifiers, Markdown rendering & XSS defense verified');
 
+    // ===== 10. Ephemeral E2EE Private Chat (X25519 + AES-256-GCM, Reactions, Stickers, Telegram Delete-for-Both, Clear-for-Both & Key Rotation) =====
+    console.log('\n[10/11] Testing E2EE private chat (X25519+AES-256-GCM, stickers, reactions, Telegram delete-for-both & key rotation)...');
+    // Ensure nodeB knows nodeA over loopback as well
+    const probedA = await nodeB.discovery.probeHost('127.0.0.1', nodeA.port, 2000, true);
+    assert.strictEqual(probedA.id, nodeA.id);
+    assert.ok(probedA.chatPubKey && probed.chatPubKey, 'Both peers must advertise ephemeral X25519 public keys');
+
+    // 10a. Verify symmetric Safety Fingerprint + AES-GCM tamper resistance
+    const fpA = nodeA.chat.crypto.getSafetyFingerprint(nodeB.id, probed.chatPubKey);
+    const fpB = nodeB.chat.crypto.getSafetyFingerprint(nodeA.id, probedA.chatPubKey);
+    assert.deepStrictEqual(fpA, fpB, 'Safety fingerprints must match identically on both devices');
+
+    const sealed = nodeA.chat.crypto.encryptJson(nodeB.id, probed.chatPubKey, { secret: 'hello-warp' }, 'aad-1');
+    const opened = nodeB.chat.crypto.decryptJson(nodeA.id, probedA.chatPubKey, sealed, 'aad-1');
+    assert.strictEqual(opened.secret, 'hello-warp');
+    // Tampering AAD or ciphertext MUST throw
+    assert.throws(() => nodeB.chat.crypto.decryptJson(nodeA.id, probedA.chatPubKey, sealed, 'aad-wrong'));
+    const tampered = { ...sealed, ct: Buffer.from('tampered-ciphertext').toString('base64') };
+    assert.throws(() => nodeB.chat.crypto.decryptJson(nodeA.id, probedA.chatPubKey, tampered, 'aad-1'));
+
+    // 10b. Send encrypted DM text + encrypted GIF sticker from nodeA -> nodeB
+    const dmToB = dmRoomId(nodeB.id);
+    const dmToA = dmRoomId(nodeA.id);
+
+    const waitChatMsg = (chatEng, expectedId) =>
+      new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error(`Timeout waiting for chat message ${expectedId || ''}`)), 6000);
+        const h = (ev) => {
+          if (!expectedId || ev.message?.id === expectedId) {
+            clearTimeout(t);
+            chatEng.off('chat-message', h);
+            resolve(ev);
+          }
+        };
+        chatEng.on('chat-message', h);
+      });
+
+    const msg1Wait = waitChatMsg(nodeB.chat);
+    const sentMsg1 = await nodeA.chat.sendMessage({
+      roomId: dmToB,
+      kind: 'text',
+      text: 'SELECT * FROM secrets WHERE encrypted = true;',
+      format: 'sql',
+    });
+    const recvMsg1Ev = await msg1Wait;
+    assert.strictEqual(sentMsg1.status, 'sent');
+    assert.strictEqual(recvMsg1Ev.roomId, dmToA);
+    assert.strictEqual(recvMsg1Ev.message.encrypted, true);
+    assert.strictEqual(recvMsg1Ev.message.text, sentMsg1.text);
+
+    // Tiny valid 1x1 GIF89a binary sticker
+    const gif1x1B64 = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    const stickerWait = waitChatMsg(nodeB.chat);
+    const sentSticker = await nodeA.chat.sendMessage({
+      roomId: dmToB,
+      kind: 'sticker',
+      image: { mime: 'image/gif', dataB64: gif1x1B64, name: 'party.gif' },
+      replyToId: sentMsg1.id,
+    });
+    const recvStickerEv = await stickerWait;
+    assert.strictEqual(recvStickerEv.message.kind, 'sticker');
+    assert.strictEqual(recvStickerEv.message.image.dataB64, gif1x1B64);
+    assert.strictEqual(recvStickerEv.message.replyTo?.id, sentMsg1.id);
+
+    // 10c. Reaction sync (nodeB reacts 🔥 on sentMsg1 -> nodeA sees it)
+    const reactWait = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Timeout waiting for reaction sync')), 5000);
+      nodeA.chat.once('chat-message-updated', (ev) => {
+        clearTimeout(t);
+        resolve(ev);
+      });
+    });
+    await nodeB.chat.toggleReaction({ roomId: dmToA, messageId: sentMsg1.id, emoji: '🔥' });
+    const reactEv = await reactWait;
+    assert.strictEqual(reactEv.message.reactions['🔥']?.length, 1);
+
+    // 10d. Telegram Privacy: nodeB deletes nodeA's message FOR EVERYONE -> wiped from BOTH RAMs!
+    const delWait = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Timeout waiting for remote delete sync')), 5000);
+      nodeA.chat.once('chat-message-deleted', (ev) => {
+        clearTimeout(t);
+        resolve(ev);
+      });
+    });
+    await nodeB.chat.deleteMessage({ roomId: dmToA, messageId: sentMsg1.id, forEveryone: true });
+    const delEv = await delWait;
+    assert.strictEqual(delEv.messageId, sentMsg1.id);
+    assert.strictEqual(delEv.byRemote, true);
+    assert.strictEqual(
+      nodeA.chat.getState().rooms[dmToB].messages.some((m) => m.id === sentMsg1.id),
+      false,
+      'Deleted message MUST be wiped from sender RAM too'
+    );
+
+    // 10e. Telegram Privacy: nodeA clears entire chat FOR EVERYONE -> wiped from BOTH RAMs!
+    const clearWait = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Timeout waiting for remote clear sync')), 5000);
+      nodeB.chat.once('chat-room-cleared', (ev) => {
+        clearTimeout(t);
+        resolve(ev);
+      });
+    });
+    await nodeA.chat.clearRoom({ roomId: dmToB, forEveryone: true });
+    const clearEv = await clearWait;
+    assert.strictEqual(clearEv.byRemote, true);
+    assert.strictEqual(nodeB.chat.getState().rooms[dmToA].messages.length, 0);
+
+    // 10f. Ephemeral Key Rotation Auto-Heal: nodeB rotates X25519 key while nodeA still holds stale key!
+    nodeB.chat.crypto = new ChatCrypto(nodeB.id);
+    const healedWait = waitChatMsg(nodeB.chat);
+    const sentAfterRotate = await nodeA.chat.sendMessage({
+      roomId: dmToB,
+      kind: 'text',
+      text: 'Auto-healed after peer restart key rotation!',
+    });
+    const recvAfterRotate = await healedWait;
+    assert.strictEqual(sentAfterRotate.status, 'sent');
+    assert.strictEqual(recvAfterRotate.message.text, 'Auto-healed after peer restart key rotation!');
+    console.log(`  ✓ E2EE chat verified (${fpA.emojis} ${fpA.code}, tamper check, stickers, reactions, delete-for-both, clear-for-both & key rotation!)`);
+
+    // ===== 11. LAN-Wide Encrypted Group Room, Self-Destruct TTL & Custom Sticker Pack Store =====
+    console.log('\n[11/11] Testing LAN-wide E2EE group room, self-destruct burn-after-reading TTL & sticker store...');
+    // Also test firewall-proof ROLE_SIGNAL reverse-connect inside LAN room!
+    const lanMsgWait = waitChatMsg(nodeB.chat);
+    const lanSent = await nodeA.chat.sendMessage({
+      roomId: LAN_ROOM_ID,
+      kind: 'text',
+      text: '大家好！这是一条阅后即焚的局域网加密群聊消息 🔥',
+      ttlSeconds: 15,
+    });
+    const lanRecv = await lanMsgWait;
+    assert.strictEqual(lanSent.status, 'sent');
+    assert.ok(lanSent.deliveredCount >= 1);
+    assert.strictEqual(lanRecv.roomId, LAN_ROOM_ID);
+    assert.strictEqual(lanRecv.message.scope, 'lan');
+    assert.strictEqual(lanRecv.message.ttlSeconds, 15);
+    assert.ok(lanRecv.message.expiresAt > Date.now());
+
+    // Simulate expiration sweep on both nodes -> message must vanish cleanly from RAM!
+    const lanRoomA = nodeA.chat.rooms.get(LAN_ROOM_ID);
+    const lanRoomB = nodeB.chat.rooms.get(LAN_ROOM_ID);
+    lanRoomA.messages.find((m) => m.id === lanSent.id).expiresAt = Date.now() - 10;
+    lanRoomB.messages.find((m) => m.id === lanSent.id).expiresAt = Date.now() - 10;
+    nodeA.chat._sweepExpiredMessages();
+    nodeB.chat._sweepExpiredMessages();
+    assert.strictEqual(lanRoomA.messages.some((m) => m.id === lanSent.id), false, 'Expired TTL message must vanish on sender');
+    assert.strictEqual(lanRoomB.messages.some((m) => m.id === lanSent.id), false, 'Expired TTL message must vanish on receiver');
+
+    // Custom Sticker Pack Store verification (add, dedupe, invalid MIME reject, remove)
+    const stickerDir = path.join(tmpRoot, 'stickers-user-data');
+    const stickerStore = new StickerStore(stickerDir);
+    const add1 = stickerStore.addFromBuffer({ dataB64: gif1x1B64, mime: 'image/gif', name: 'party' });
+    assert.strictEqual(add1.added, true);
+    assert.strictEqual(add1.stickers.length, 1);
+    const addDup = stickerStore.addFromBuffer({ dataB64: gif1x1B64, mime: 'image/gif', name: 'party-dup' });
+    assert.strictEqual(addDup.duplicate, true);
+    assert.strictEqual(addDup.stickers.length, 1);
+    assert.throws(() => stickerStore.addFromBuffer({ dataB64: Buffer.from('not-an-image').toString('base64'), mime: 'text/plain' }));
+    const rem = stickerStore.remove(add1.sticker.id);
+    assert.strictEqual(rem.removed, true);
+    assert.strictEqual(rem.stickers.length, 0);
+    console.log('  ✓ LAN E2EE group room, self-destruct TTL sweep & custom sticker pack store verified');
+
     console.log('\nALL TESTS PASSED!');
   } finally {
     if (nodeA) {
+      nodeA.chat.stop();
       await nodeA.discovery.stop().catch(() => {});
       await nodeA.engine.stop().catch(() => {});
     }
     if (nodeB) {
+      nodeB.chat.stop();
       await nodeB.discovery.stop().catch(() => {});
       await nodeB.engine.stop().catch(() => {});
     }

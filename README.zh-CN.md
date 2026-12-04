@@ -7,7 +7,7 @@
   <br />
 
   <h1>WarpDrop</h1>
-  <p><strong>macOS &amp; Windows 跨平台极速局域网快传工具 —— 8 通道飙速传大文件/文件夹 · 防火墙自动穿透 · 跨机 Markdown/SQL/JSON 实时解析秒传</strong></p>
+  <p><strong>macOS &amp; Windows 跨平台极速局域网快传 + Telegram 级端到端加密无痕聊天工具 —— 8 通道飙速传大文件 · 防火墙穿透 · X25519 无痕私聊 &amp; 全员群聊 · 表情包 · Markdown/SQL/JSON 实时解析</strong></p>
 
   <p>
     <a href="README.md">English</a> · <strong>简体中文</strong>
@@ -47,7 +47,7 @@
 | **大文件 / 文件夹吞吐** | **8 通道并行 TCP**（最高 12 通道）+ 发送端双缓冲预读 + 接收端 4 路异步落盘 | 单条 TCP / HTTP 连接，易受 Wi-Fi 抖动拖累 | 限速、限大小、先上传再下载 |
 | **Windows 公用防火墙拦截** | **开箱即用**：内置常驻出站 TCP `ROLE_SIGNAL` 1ms 反向穿透 + 安装版自动配置防火墙 | Mac → Win 经常超时，需手动放行端口 | 依赖公网与账号登录 |
 | **多小文件嵌套目录** | 热连接零握手流水线（> 8,000 文件/秒），完整保留空目录、0B 文件与修改时间 | 逐文件握手慢，或需先手动压缩 | 经常不支持直接传文件夹 |
-| **文本 / 代码传输** | **内置 Markdown / SQL / JSON / YAML / Shell / 代码**自动识别、语法高亮、**SQL & JSON 一键美化**、剪贴板秒发与另存为文件 | 仅纯文本或只能传文件 | 粘贴容易吞缩进、丢格式 |
+| **私密聊天、表情包与代码渲染** | **Telegram 级 X25519 + AES-256-GCM 端到端加密聊天**（1v1 + 局域网全员群聊）、**纯内存不落盘**、**任意消息双向删除**、**阅后即焚**、**Emoji/GIF 自定义表情包与快捷回应**，并内置 **Markdown / SQL / JSON** 高亮美化 | 仅纯文本或只能传文件，无加密聊天与表情包 | 聊天记录云端留存、易吞代码缩进 |
 | **中途取消与清理** | 任意一端即时取消，**自动安全关闭句柄并删除未完成残余文件** | 常残留损坏半成品文件 | — |
 | **隐私与轻量** | **100% 本地局域网直传**，逐块硬件 CRC32 校验，**0 运行时依赖** | 视具体实现而定 | 经过第三方服务器 |
 
@@ -60,10 +60,10 @@
 
 <img src="docs/images/preview-files.png" alt="WarpDrop 文件与文件夹极速传输界面" width="100%" />
 
-### 2. 跨设备文本 / 代码秒传（`⚡ 剪贴板秒发` + SQL / JSON 一键美化）
-切换到「**传文本 / 代码**」或直接点击右上角 **`⚡ 剪贴板秒发`**，最高支持 **16 MB** UTF-8 内容 + CRC32 校验毫秒级直达，自动识别并实时高亮渲染 **Markdown、SQL、JSON、YAML、Shell、代码与外链**。
+### 2. Telegram 级端到端加密私密聊天、表情包与 SQL/Markdown 实时高亮
+支持 **1v1 加密私聊** 与左侧置顶 **🌐 局域网全员加密群聊**，支持 `⚡ 剪贴板秒发`（文本/截图均可）。消息采用 **X25519 + AES-256-GCM** 加密且**永不落盘（退出即焚）**，支持 **删除任意消息（可选同时为对方删除）**、**一键清空双方记录**、**定时阅后即焚（`🔥` 倒计时）**、**Emoji & 自定义 GIF 表情包收藏**、**快捷 Reaction 回应**，气泡内继续支持 Markdown/SQL/JSON 高亮与一键美化。
 
-<img src="docs/images/preview-text.png" alt="WarpDrop 跨设备文本与 SQL 实时预览界面" width="100%" />
+<img src="docs/images/preview-text.png" alt="WarpDrop Telegram 风格端到端加密聊天与 SQL 高亮界面" width="100%" />
 
 ### 3. 全屏 Markdown / 代码阅读器
 点击任意文本卡片的「展开」即可进入全屏阅读模式，支持渲染表格、任务清单、嵌套代码块语法高亮、`源码 / 解析` 切换、一键美化、一键复制以及按格式自动匹配后缀（`.md` / `.sql` / `.json` / `.yml` / `.sh` / `.txt`）另存为文件。
@@ -120,11 +120,10 @@ curl -fsSL https://raw.githubusercontent.com/reddaylight/warpdrop/main/scripts/i
 - **双缓冲异步预读 + 接收端每通道 4 路异步落盘流水线**（`UV_THREADPOOL_SIZE=32`、`4 MB` Socket 缓冲、`truncate()` 预分配空间）。
 - **21 字节极简二进制帧头 + 原生 C++ `zlib.crc32` 逐块硬件校验**、引用计数 LRU 文件句柄池、严格路径穿越与 Windows 保留名过滤、同名自动递增防覆盖。
 
-### 4. 零依赖文本 / 代码解析引擎
-- 纯原生 JS 单遍词法高亮与渲染器（[src/renderer/text-parser.js](src/renderer/text-parser.js)），**0 外部运行时依赖**。
-- 支持 **Markdown**（标题/表格/任务清单/嵌套代码块高亮）、**SQL**（一键美化且完整保护字符串/注释）、**JSON**（一键格式化）、**YAML / Shell / 通用代码 / URL / 纯文本**。
-- 严格 XSS 防护：所有原始 HTML 标签转义，禁止非 `http(s)://` 危险链接。
-- 设置页可选开启「**收到文本自动写入本机剪贴板**」，实现两台电脑跨机秒贴。
+### 4. Telegram 级端到端加密无痕聊天与零依赖代码解析
+- **X25519 + AES-256-GCM 端到端加密**（[src/core/crypto-chat.js](src/core/crypto-chat.js)、[src/core/chat-engine.js](src/core/chat-engine.js)）：每次启动内存生成临时密钥对、HKDF-SHA256 派生独立密钥、顶部 4 图标安全指纹核验、对端重启自动 1ms 换钥恢复。
+- **极致隐私保护**：全部消息**纯内存驻留不落盘**（退出软件即焚）；支持**删除自己或对方发的任意消息并同步抹除对方记录**、**一键清空双方/全员历史**、以及 **`15秒 / 1分钟 / 5分钟 / 30分钟` 定时阅后即焚**。
+- **局域网全员加密群聊 + 表情包互动**：通过逐对端 E2EE + `ROLE_SIGNAL` 穿透通道实现局域网加密群聊；内置分类 Emoji 面板、直接粘贴截图/GIF、自定义表情包收藏夹、快捷 Reaction 回应、引用回复，以及零依赖防 XSS 的 **Markdown / SQL / JSON / YAML / Shell / 代码** 渲染与美化（[src/renderer/text-parser.js](src/renderer/text-parser.js)）。
 
 ---
 

@@ -74,9 +74,25 @@
         <div class="sidebar-header">
           <div class="radar-title">
             <span class="radar-pulse"></span>
-            <h2>同 Wi-Fi 设备</h2>
+            <h2>局域网频道 &amp; 设备</h2>
           </div>
           <span class="badge-count" id="peerCount">0</span>
+        </div>
+
+        <!-- Pinned LAN-Wide E2EE Group Chat Channel -->
+        <div class="lan-room-wrap">
+          <div class="lan-room-card" id="lanRoomCard" role="button" tabindex="0">
+            <div class="lan-room-avatar">🌐</div>
+            <div class="peer-info">
+              <div class="peer-name-row">
+                <span class="peer-name">局域网全员群聊</span>
+                <span class="unread-badge" id="lanRoomUnread" hidden>0</span>
+              </div>
+              <div class="peer-meta">
+                <span class="peer-ip" id="lanRoomSub">0 台在线 · E2EE 无痕</span>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="peer-list" id="peerList"></div>
@@ -122,14 +138,14 @@
             </button>
             <button class="mode-tab" id="tabModeText" role="tab" aria-selected="false">
               <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polyline points="16 18 22 12 16 6" />
-                <polyline points="8 6 2 12 8 18" />
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
               </svg>
-              <span>传文本 / 代码</span>
-              <span class="mode-pill">MD · SQL · JSON</span>
+              <span>私密聊天 / 代码</span>
+              <span class="mode-pill">E2EE · MD · SQL</span>
+              <span class="unread-badge" id="chatTotalUnread" hidden>0</span>
             </button>
           </div>
-          <button class="btn-quick-clip" id="btnQuickClipSend" title="直接读取系统剪贴板并发送给当前选中的设备">
+          <button class="btn-quick-clip" id="btnQuickClipSend" title="直接读取系统剪贴板文本或截图，加密秒发给当前会话">
             <span>⚡ 剪贴板秒发</span>
           </button>
         </div>
@@ -173,53 +189,115 @@
           </div>
         </div>
 
-        <!-- Text / Code Composer Panel (Text Mode) -->
-        <div class="text-composer" id="textComposer" hidden>
-          <div class="composer-header">
-            <div class="composer-target" id="composerTarget">等待发现同一 Wi-Fi 下的设备</div>
-            <div class="composer-controls">
-              <span class="fmt-badge" id="detectedFormatBadge">自动识别</span>
-              <select class="fmt-select" id="textFormatSelect" title="选择或自动识别文本格式">
-                <option value="auto">自动识别格式</option>
-                <option value="markdown">Markdown (.md)</option>
-                <option value="sql">SQL (.sql)</option>
-                <option value="json">JSON (.json)</option>
-                <option value="yaml">YAML (.yml)</option>
-                <option value="shell">Shell 命令 (.sh)</option>
-                <option value="code">代码片段</option>
-                <option value="text">纯文本 (.txt)</option>
-              </select>
-              <div class="seg-toggle">
-                <button class="seg-btn active" id="btnComposerEdit" type="button">编辑</button>
-                <button class="seg-btn" id="btnComposerPreview" type="button">实时预览</button>
+        <!-- Telegram-Style Ephemeral E2EE Private Chat Workspace -->
+        <div class="chat-workspace" id="chatWorkspace" hidden>
+          <!-- Chat Room Header -->
+          <div class="chat-header">
+            <div class="chat-header-left">
+              <div class="chat-room-avatar" id="chatRoomAvatar">🌐</div>
+              <div class="chat-room-meta">
+                <div class="chat-room-title-row">
+                  <h3 id="chatRoomTitle">局域网全员群聊</h3>
+                  <span class="e2ee-pill" id="chatE2eePill" title="X25519 密钥交换 + AES-256-GCM 端到端加密，纯内存不落盘">🔒 E2EE 无痕</span>
+                  <span class="fingerprint-pill" id="chatFingerprintPill" hidden title="核对双方屏幕上的 4 个安全指纹图标一致，即代表端到端加密零中间人监听"></span>
+                </div>
+                <div class="chat-room-sub" id="chatRoomSub">同一 Wi-Fi 设备逐对端加密送达 · 退出软件自动销毁全部记录</div>
               </div>
+            </div>
+            <div class="chat-header-actions">
+              <select class="ttl-select" id="chatTtlSelect" title="阅后即焚定时自动销毁">
+                <option value="0">🔥 阅后即焚: 关闭</option>
+                <option value="15">🔥 15 秒销毁</option>
+                <option value="60">🔥 1 分钟销毁</option>
+                <option value="300">🔥 5 分钟销毁</option>
+                <option value="1800">🔥 30 分钟销毁</option>
+              </select>
+              <button class="btn-danger-outline" id="btnChatClear" type="button" title="像 Telegram 一样一键清空本机与对方全部聊天记录">清空记录</button>
             </div>
           </div>
 
-          <textarea
-            id="textInput"
-            class="composer-textarea"
-            spellcheck="false"
-            placeholder="粘贴或输入文本、Markdown 文档、SQL 查询语句、JSON 报文、终端命令或链接…&#10;&#10;快捷键：Cmd/Ctrl + Enter 立即发送给选中设备"
-          ></textarea>
-          <div class="composer-preview" id="textLivePreview" hidden></div>
+          <!-- Scrollable Chat Messages -->
+          <div class="chat-messages" id="chatMessageList"></div>
 
-          <div class="composer-footer">
-            <div class="composer-left-actions">
-              <span class="composer-counter" id="textCounter">0 字符 · 0 行</span>
-              <button class="btn-ghost-sm" id="btnPasteClip" type="button">粘贴剪贴板</button>
-              <button class="btn-ghost-sm" id="btnFormatText" type="button" title="格式化 SQL 或 JSON">✨ 美化</button>
-              <button class="text-btn" id="btnClearText" type="button">清空</button>
+          <!-- Reply Quote Bar -->
+          <div class="chat-reply-bar" id="chatReplyBar" hidden>
+            <div class="chat-reply-info">
+              <span class="chat-reply-label" id="chatReplySender">回复</span>
+              <span class="chat-reply-preview" id="chatReplyPreview"></span>
             </div>
-            <button class="btn-primary" id="btnSendText" type="button">
-              <span>发送文本</span>
-              <span class="kbd-hint" id="sendShortcutHint">⌘↵</span>
-            </button>
+            <button class="icon-mini-btn" id="btnCancelReply" type="button" title="取消回复">✕</button>
+          </div>
+
+          <!-- Pending Image / GIF Attachment Bar -->
+          <div class="chat-pending-image" id="chatPendingImage" hidden>
+            <img id="chatPendingImgThumb" alt="预览" />
+            <div class="chat-pending-meta">
+              <strong id="chatPendingImgName">screenshot.png</strong>
+              <span>可附带文字说明一起发送，或直接按 Enter 发送图片</span>
+            </div>
+            <button class="icon-mini-btn" id="btnCancelPendingImg" type="button" title="移除图片">✕</button>
+          </div>
+
+          <!-- Floating Emoji & Custom Stickers Popover -->
+          <div class="emoji-popover" id="emojiPopover" hidden>
+            <div class="emoji-popover-tabs">
+              <button class="seg-btn active" id="btnTabEmoji" type="button">😊 Emoji</button>
+              <button class="seg-btn" id="btnTabStickers" type="button">🎨 我的表情包</button>
+              <button class="btn-ghost-sm emoji-import-btn" id="btnImportSticker" type="button" hidden>+ 导入图片/GIF</button>
+            </div>
+            <div class="emoji-panel" id="emojiPanel">
+              <div class="emoji-cat-bar" id="emojiCatBar"></div>
+              <div class="emoji-grid" id="emojiGrid"></div>
+            </div>
+            <div class="sticker-panel" id="stickerPanel" hidden>
+              <div class="sticker-grid" id="stickerGrid"></div>
+            </div>
+          </div>
+
+          <!-- Chat Composer -->
+          <div class="chat-composer">
+            <div class="chat-composer-toolbar">
+              <div class="chat-toolbar-left">
+                <button class="chat-tool-btn" id="btnToggleEmoji" type="button" title="Emoji 与自定义表情包">😊 表情包</button>
+                <button class="chat-tool-btn" id="btnPickChatImage" type="button" title="发送图片或 GIF（也支持直接粘贴截图）">🖼️ 图片/GIF</button>
+                <select class="fmt-select" id="chatFormatSelect" title="代码 / 文档格式解析">
+                  <option value="auto">自动识别格式</option>
+                  <option value="markdown">Markdown (.md)</option>
+                  <option value="sql">SQL (.sql)</option>
+                  <option value="json">JSON (.json)</option>
+                  <option value="yaml">YAML (.yml)</option>
+                  <option value="shell">Shell (.sh)</option>
+                  <option value="code">代码片段</option>
+                  <option value="text">纯文本</option>
+                </select>
+                <span class="fmt-badge" id="chatDetectedBadge" hidden>SQL</span>
+              </div>
+              <div class="chat-toolbar-right">
+                <button class="btn-ghost-sm" id="btnChatBeautify" type="button" hidden title="一键美化 SQL / JSON">✨ 美化</button>
+                <button class="btn-ghost-sm" id="btnChatPreviewToggle" type="button" title="实时预览 Markdown / SQL / 代码">预览</button>
+              </div>
+            </div>
+
+            <div class="chat-live-preview" id="chatLivePreviewPane" hidden></div>
+
+            <div class="chat-input-row">
+              <textarea
+                id="chatInput"
+                class="chat-textarea"
+                rows="2"
+                spellcheck="false"
+                placeholder="输入加密消息、粘贴截图/GIF、或粘贴 Markdown / SQL / JSON…（Enter 发送，Shift+Enter 换行）"
+              ></textarea>
+              <button class="btn-primary chat-send-btn" id="btnSendChat" type="button">
+                <span>发送</span>
+                <span class="kbd-hint">↵</span>
+              </button>
+            </div>
           </div>
         </div>
 
         <!-- Transfers Panel -->
-        <div class="transfers-section">
+        <div class="transfers-section" id="transfersSection">
           <div class="section-header">
             <h3>传输队列</h3>
             <button class="text-btn" id="btnClearFinished" style="display: none;">清除已完成</button>
@@ -420,10 +498,55 @@
     </div>
   </div>
 
+  <!-- Modal: Telegram-Style Privacy Delete / Clear Confirmation -->
+  <div class="modal-backdrop" id="chatPrivacyModal" hidden>
+    <div class="modal modal-compact">
+      <div class="modal-header">
+        <h3 id="privacyModalTitle">删除消息</h3>
+        <button class="modal-close" data-close="chatPrivacyModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc" id="privacyModalDesc">
+          删除后将立即从内存中彻底抹除，无法恢复。
+        </p>
+        <label class="privacy-check-box" for="privacyForEveryoneCheck">
+          <input type="checkbox" id="privacyForEveryoneCheck" checked />
+          <div class="privacy-check-text">
+            <strong id="privacyForEveryoneLabel">同时为对方彻底删除</strong>
+            <span>通过端到端加密指令实时同步抹除对方设备内存中的记录</span>
+          </div>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-secondary" data-close="chatPrivacyModal">取消</button>
+        <button class="btn-danger-solid" id="btnPrivacyConfirm">彻底删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Image / GIF Lightbox -->
+  <div class="modal-backdrop" id="imageLightboxModal" hidden>
+    <div class="modal modal-lightbox">
+      <div class="modal-header">
+        <h3 id="lightboxTitle">图片预览</h3>
+        <button class="modal-close" data-close="imageLightboxModal">✕</button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightboxImg" alt="大图预览" />
+      </div>
+      <div class="modal-footer">
+        <button class="btn-ghost-sm" id="btnLightboxFav">⭐ 收藏为表情包</button>
+        <button class="btn-ghost-sm" id="btnLightboxCopy">复制图片</button>
+        <button class="btn-primary btn-sm-h" id="btnLightboxSave">另存为文件</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
   <script src="./text-parser.js"></script>
+  <script src="./chat-ui.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

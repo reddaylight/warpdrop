@@ -432,6 +432,11 @@ class TransferEngine extends EventEmitter {
     this.signalConnecting = new Set();
     this.signalCooldown = new Map();        // peerId -> timestamp until next outbound signal retry
     this.peerRouteCache = new Map();        // peerId -> { mode: 'direct'|'reverse', ip, expiresAt }
+    this.onChatPacket = options.onChatPacket || null;
+  }
+
+  setChatPacketHandler(fn) {
+    this.onChatPacket = typeof fn === 'function' ? fn : null;
   }
 
   async start() {
@@ -866,6 +871,24 @@ class TransferEngine extends EventEmitter {
       leftover,
       async (msg) => {
         if (!msg || typeof msg.type !== 'string') return;
+
+        if (msg.type === 'CHAT_PACKET' || msg.type === 'CHAT_KEY_HELLO') {
+          if (session) return;
+          if (typeof this.onChatPacket !== 'function') {
+            socket.end(encodeControlMessage({ type: 'CHAT_ACK', ok: false, reason: '对端暂未启用加密聊天引擎' }));
+            return;
+          }
+          try {
+            const res = await this.onChatPacket(msg, {
+              remoteIp: String(socket.remoteAddress || '').replace(/^::ffff:/, ''),
+              reverseMode: Boolean(reverseInfo),
+            });
+            socket.end(encodeControlMessage({ type: 'CHAT_ACK', ...(res || { ok: true }) }));
+          } catch (err) {
+            socket.end(encodeControlMessage({ type: 'CHAT_ACK', ok: false, reason: err.message || '聊天消息处理失败' }));
+          }
+          return;
+        }
 
         if (msg.type === 'TEXT_MESSAGE') {
           if (session) return;
@@ -2144,7 +2167,9 @@ class TransferEngine extends EventEmitter {
         ip: session.peer.ip,
         expiresAt: Date.now() + 5 * 60 * 1000,
       });
-      this._emitTransfer(session);
+      if (!session._silent) {
+        this._emitTransfer(session);
+      }
       return true;
     };
 
@@ -2175,6 +2200,81 @@ class TransferEngine extends EventEmitter {
     }
 
     return { socket: controlSocket, leftover: controlLeftover, activeDirectIp };
+  }
+
+  /**
+   * Sends an encrypted chat packet (CHAT_PACKET or CHAT_KEY_HELLO) over the shared
+   * firewall-proof control channel (Direct + Smart Route Cache + ROLE_SIGNAL Reverse-Connect).
+   */
+  async sendChatPacket(peer, packet) {
+    if (!peer || !peer.ip || !peer.port) {
+      throw new Error('目标设备地址无效');
+    }
+    const packetSession = {
+      id: crypto.randomBytes(8).toString('hex'),
+      _silent: true,
+      peer: {
+        id: peer.id,
+        name: peer.name,
+        platform: peer.platform,
+        ip: peer.ip,
+        ips: Array.isArray(peer.ips) ? peer.ips : [peer.ip],
+        port: peer.port,
+        discoveryPort: peer.discoveryPort,
+      },
+      reverseMode: false,
+      aborted: false,
+      controlSocket: null,
+      dataSockets: new Set(),
+    };
+
+    const { socket: controlSocket, leftover: controlLeftover } =
+      await this._openControlChannel(packetSession);
+
+    if (!controlSocket) {
+      throw new Error(`无法连接到 ${peer.ip}:${peer.port}`);
+    }
+    packetSession.controlSocket = controlSocket;
+
+    try {
+      const ackPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('等待对端加密聊天确认超时')), 10000);
+        const finish = (err, val) => {
+          clearTimeout(timer);
+          if (err) reject(err);
+          else resolve(val);
+        };
+        attachControlReader(
+          controlSocket,
+          controlLeftover,
+          (msg) => {
+            if (!msg) return;
+            if (msg.type === 'CHAT_ACK') {
+              if (msg.ok === false) {
+                finish(new Error(msg.reason || '对端拒收聊天消息'));
+              } else {
+                finish(null, msg);
+              }
+            }
+          },
+          (err) => finish(err)
+        );
+        controlSocket.once('error', (err) => finish(err));
+        controlSocket.once('close', () =>
+          finish(new Error('连接提前关闭（请确认对端已升级至 WarpDrop v2.0）'))
+        );
+      });
+
+      if (!packetSession.reverseMode) {
+        controlSocket.write(buildHandshake(ROLE_CONTROL));
+      }
+      controlSocket.write(encodeControlMessage(packet));
+
+      const ack = await ackPromise;
+      return { ...ack, reverseMode: packetSession.reverseMode };
+    } finally {
+      this._closeSessionSockets(packetSession);
+    }
   }
 
   /**
