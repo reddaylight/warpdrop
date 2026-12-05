@@ -268,7 +268,7 @@
       if (el.chatRoomAvatar) {
         if (isLan) {
           el.chatRoomAvatar.className = 'chat-room-avatar lan';
-          el.chatRoomAvatar.textContent = '🌐';
+          el.chatRoomAvatar.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18"/></svg>';
         } else {
           const peer = peers.find((p) => p.id === room.peerId);
           el.chatRoomAvatar.className = `chat-room-avatar ${peer?.platform === 'darwin' ? 'mac' : peer?.platform === 'win32' ? 'win' : ''}`;
@@ -281,7 +281,7 @@
       }
 
       if (el.chatE2eePill) {
-        el.chatE2eePill.textContent = isLan ? '🔒 逐对端 E2EE' : '🔒 X25519 · AES-256';
+        el.chatE2eePill.textContent = isLan ? '逐对端 E2EE' : 'X25519 · AES-256';
       }
 
       const peerSec = room.peerId ? chatState.chatData.peerSecurity?.[room.peerId] : null;
@@ -355,7 +355,7 @@
         : preview.html;
 
       const beautifyBtn = preview.meta.canFormat
-        ? `<button class="mini-pill-btn" data-msg-beautify="${esc(msg.id)}">✨ 美化</button>`
+        ? `<button class="mini-pill-btn" data-msg-beautify="${esc(msg.id)}">格式化</button>`
         : '';
 
       return `
@@ -394,7 +394,7 @@
         : '';
 
       const ttlHtml = msg.expiresAt
-        ? `<span class="ttl-badge" data-ttl-expires="${msg.expiresAt}">🔥 ${formatRemainingTtl(msg.expiresAt)}</span>`
+        ? `<span class="ttl-badge" data-ttl-expires="${msg.expiresAt}">${formatRemainingTtl(msg.expiresAt)} 后销毁</span>`
         : '';
 
       let statusHtml = '';
@@ -406,7 +406,9 @@
       }
 
       const metaExtra = msg.reverseMode ? '<span class="msg-rev-tag">穿透</span>' : '';
-      const lockIcon = msg.encrypted ? '<span class="msg-lock" title="X25519 + AES-256-GCM 端到端加密">🔒</span>' : '';
+      const lockIcon = msg.encrypted
+        ? '<span class="msg-lock" title="X25519 + AES-256-GCM 端到端加密"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>'
+        : '';
 
       // Aggregated reactions under bubble
       let reactionsHtml = '';
@@ -428,8 +430,8 @@
       ).join('');
       const favBtn =
         msg.kind === 'image' || msg.kind === 'sticker'
-          ? `<button class="hover-act-btn" data-msg-fav="${esc(msg.id)}" title="收藏到我的表情包">⭐</button>`
-          : `<button class="hover-act-btn" data-msg-copy="${esc(msg.id)}" title="复制内容">📋</button>`;
+          ? `<button class="hover-act-btn" data-msg-fav="${esc(msg.id)}" title="收藏到贴纸"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>`
+          : `<button class="hover-act-btn" data-msg-copy="${esc(msg.id)}" title="复制内容"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>`;
 
       return `
         <div class="chat-row ${isOut ? 'out' : 'in'}" data-msg-id="${esc(msg.id)}">
@@ -439,9 +441,9 @@
               <div class="bubble-hover-actions">
                 <div class="hover-reacts">${quickReacts}</div>
                 <span class="hover-sep"></span>
-                <button class="hover-act-btn" data-msg-reply="${esc(msg.id)}" title="引用回复">↩</button>
+                <button class="hover-act-btn" data-msg-reply="${esc(msg.id)}" title="引用回复"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg></button>
                 ${favBtn}
-                <button class="hover-act-btn danger" data-msg-delete="${esc(msg.id)}" title="删除消息（可选同时为对方删除）">🗑️</button>
+                <button class="hover-act-btn danger" data-msg-delete="${esc(msg.id)}" title="删除消息（可选同时为对方删除）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button>
               </div>
               <div class="chat-bubble${isSticker ? ' sticker-bubble' : ''}${msg.status === 'failed' ? ' failed' : ''}">
                 ${replyHtml}
@@ -470,16 +472,22 @@
         const isLan = room.scope === 'lan';
         el.chatMessageList.innerHTML = `
           <div class="chat-empty-state">
-            <div class="chat-empty-shield">🔐</div>
+            <div class="chat-empty-shield">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                <rect x="9" y="10" width="6" height="5" rx="1" />
+                <path d="M10 10V8a2 2 0 1 1 4 0v2" />
+              </svg>
+            </div>
             <h4>${isLan ? '局域网全员端到端加密群聊' : `与 ${ctx.escapeHtml(room.peerName)} 的无痕私密会话`}</h4>
             <p>
               采用 <strong>X25519 + AES-256-GCM</strong> 逐对端端到端加密，消息<strong>永不落盘</strong>（退出软件即彻底销毁）。
             </p>
             <div class="chat-empty-chips">
-              <span>🗑️ 任意消息双向删除</span>
-              <span>🔥 定时阅后即焚</span>
-              <span>🎨 粘贴截图 / GIF 表情包</span>
-              <span>✨ Markdown / SQL / JSON 高亮美化</span>
+              <span>双向撤回销毁</span>
+              <span>定时阅后即焚</span>
+              <span>截图与 GIF 直传</span>
+              <span>Markdown · SQL · JSON 高亮</span>
             </div>
           </div>
         `;
@@ -1201,7 +1209,7 @@
         el.chatMessageList.querySelectorAll('[data-ttl-expires]').forEach((badge) => {
           const exp = Number(badge.dataset.ttlExpires);
           if (exp > 0) {
-            badge.textContent = `🔥 ${formatRemainingTtl(exp)}`;
+            badge.textContent = `${formatRemainingTtl(exp)} 后销毁`;
           }
         });
       }, 1000);

@@ -17,8 +17,33 @@ const state = {
   viewerMode: 'rendered', // 'rendered' | 'raw'
 };
 
-// Apply OS class for native titlebar spacing
+// Apply OS class for native titlebar spacing & initialize Dual Theme (default: Airy Tactile Light)
 document.body.classList.add(`platform-${api.platform}`);
+(function initTheme() {
+  const savedTheme = localStorage.getItem('warpdrop.theme') || 'light';
+  document.documentElement.setAttribute('data-theme', savedTheme);
+  window.addEventListener('DOMContentLoaded', () => {
+    const btn = document.getElementById('btnThemeToggle');
+    const sun = document.getElementById('themeIconSun');
+    const moon = document.getElementById('themeIconMoon');
+    const syncIcons = (t) => {
+      if (sun && moon) {
+        sun.hidden = t !== 'dark';
+        moon.hidden = t === 'dark';
+      }
+    };
+    syncIcons(document.documentElement.getAttribute('data-theme') || 'light');
+    if (btn) {
+      btn.addEventListener('click', () => {
+        const cur = document.documentElement.getAttribute('data-theme') || 'light';
+        const next = cur === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        localStorage.setItem('warpdrop.theme', next);
+        syncIcons(next);
+      });
+    }
+  });
+})();
 
 // DOM references
 const el = {

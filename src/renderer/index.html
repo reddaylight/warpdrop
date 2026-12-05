@@ -15,7 +15,6 @@
         <img src="../../assets/logo.png" alt="WarpDrop" class="brand-logo" />
         <div class="brand-text">
           <span class="brand-name">WarpDrop</span>
-          <span class="brand-tag">LAN TURBO</span>
         </div>
       </div>
 
@@ -50,7 +49,17 @@
           <span>连接 IP</span>
         </button>
 
-        <button class="icon-btn" id="btnHelp" title="新手指南与局域网体检">
+        <button class="icon-btn" id="btnThemeToggle" title="切换浅色器物风 / 深色模式">
+          <svg class="icon-sm" id="themeIconSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden>
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <svg class="icon-sm" id="themeIconMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+        </button>
+
+        <button class="icon-btn" id="btnHelp" title="局域网体检与帮助">
           <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="10" />
             <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
@@ -82,7 +91,13 @@
         <!-- Pinned LAN-Wide E2EE Group Chat Channel -->
         <div class="lan-room-wrap">
           <div class="lan-room-card" id="lanRoomCard" role="button" tabindex="0">
-            <div class="lan-room-avatar">🌐</div>
+            <div class="lan-room-avatar">
+              <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M3.6 9h16.8M3.6 15h16.8" />
+                <path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18" />
+              </svg>
+            </div>
             <div class="peer-info">
               <div class="peer-name-row">
                 <span class="peer-name">局域网全员群聊</span>
@@ -137,16 +152,18 @@
               <span>传文件 / 文件夹</span>
             </button>
             <button class="mode-tab" id="tabModeText" role="tab" aria-selected="false">
-              <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                 <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
               </svg>
-              <span>私密聊天 / 代码</span>
-              <span class="mode-pill">E2EE · MD · SQL</span>
+              <span>私密会话</span>
               <span class="unread-badge" id="chatTotalUnread" hidden>0</span>
             </button>
           </div>
           <button class="btn-quick-clip" id="btnQuickClipSend" title="直接读取系统剪贴板文本或截图，加密秒发给当前会话">
-            <span>⚡ 剪贴板秒发</span>
+            <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+            </svg>
+            <span>剪贴板速发</span>
           </button>
         </div>
 
@@ -194,11 +211,17 @@
           <!-- Chat Room Header -->
           <div class="chat-header">
             <div class="chat-header-left">
-              <div class="chat-room-avatar" id="chatRoomAvatar">🌐</div>
+              <div class="chat-room-avatar" id="chatRoomAvatar">
+                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M3.6 9h16.8M3.6 15h16.8" />
+                  <path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18" />
+                </svg>
+              </div>
               <div class="chat-room-meta">
                 <div class="chat-room-title-row">
                   <h3 id="chatRoomTitle">局域网全员群聊</h3>
-                  <span class="e2ee-pill" id="chatE2eePill" title="X25519 密钥交换 + AES-256-GCM 端到端加密，纯内存不落盘">🔒 E2EE 无痕</span>
+                  <span class="e2ee-pill" id="chatE2eePill" title="X25519 密钥交换 + AES-256-GCM 端到端加密，纯内存不落盘">E2EE 无痕</span>
                   <span class="fingerprint-pill" id="chatFingerprintPill" hidden title="核对双方屏幕上的 4 个安全指纹图标一致，即代表端到端加密零中间人监听"></span>
                 </div>
                 <div class="chat-room-sub" id="chatRoomSub">同一 Wi-Fi 设备逐对端加密送达 · 退出软件自动销毁全部记录</div>
@@ -206,13 +229,13 @@
             </div>
             <div class="chat-header-actions">
               <select class="ttl-select" id="chatTtlSelect" title="阅后即焚定时自动销毁">
-                <option value="0">🔥 阅后即焚: 关闭</option>
-                <option value="15">🔥 15 秒销毁</option>
-                <option value="60">🔥 1 分钟销毁</option>
-                <option value="300">🔥 5 分钟销毁</option>
-                <option value="1800">🔥 30 分钟销毁</option>
+                <option value="0">阅后即焚 · 关</option>
+                <option value="15">15 秒销毁</option>
+                <option value="60">1 分钟销毁</option>
+                <option value="300">5 分钟销毁</option>
+                <option value="1800">30 分钟销毁</option>
               </select>
-              <button class="btn-danger-outline" id="btnChatClear" type="button" title="像 Telegram 一样一键清空本机与对方全部聊天记录">清空记录</button>
+              <button class="btn-danger-outline" id="btnChatClear" type="button" title="一键清空本机与对方全部聊天记录">清空</button>
             </div>
           </div>
 
@@ -241,8 +264,8 @@
           <!-- Floating Emoji & Custom Stickers Popover -->
           <div class="emoji-popover" id="emojiPopover" hidden>
             <div class="emoji-popover-tabs">
-              <button class="seg-btn active" id="btnTabEmoji" type="button">😊 Emoji</button>
-              <button class="seg-btn" id="btnTabStickers" type="button">🎨 我的表情包</button>
+              <button class="seg-btn active" id="btnTabEmoji" type="button">Emoji</button>
+              <button class="seg-btn" id="btnTabStickers" type="button">收藏贴纸</button>
               <button class="btn-ghost-sm emoji-import-btn" id="btnImportSticker" type="button" hidden>+ 导入图片/GIF</button>
             </div>
             <div class="emoji-panel" id="emojiPanel">
@@ -254,44 +277,43 @@
             </div>
           </div>
 
-          <!-- Chat Composer -->
+          <!-- Unified Sculptural Chat Composer -->
           <div class="chat-composer">
-            <div class="chat-composer-toolbar">
-              <div class="chat-toolbar-left">
-                <button class="chat-tool-btn" id="btnToggleEmoji" type="button" title="Emoji 与自定义表情包">😊 表情包</button>
-                <button class="chat-tool-btn" id="btnPickChatImage" type="button" title="发送图片或 GIF（也支持直接粘贴截图）">🖼️ 图片/GIF</button>
-                <select class="fmt-select" id="chatFormatSelect" title="代码 / 文档格式解析">
-                  <option value="auto">自动识别格式</option>
-                  <option value="markdown">Markdown (.md)</option>
-                  <option value="sql">SQL (.sql)</option>
-                  <option value="json">JSON (.json)</option>
-                  <option value="yaml">YAML (.yml)</option>
-                  <option value="shell">Shell (.sh)</option>
-                  <option value="code">代码片段</option>
-                  <option value="text">纯文本</option>
-                </select>
-                <span class="fmt-badge" id="chatDetectedBadge" hidden>SQL</span>
-              </div>
-              <div class="chat-toolbar-right">
-                <button class="btn-ghost-sm" id="btnChatBeautify" type="button" hidden title="一键美化 SQL / JSON">✨ 美化</button>
-                <button class="btn-ghost-sm" id="btnChatPreviewToggle" type="button" title="实时预览 Markdown / SQL / 代码">预览</button>
-              </div>
-            </div>
-
             <div class="chat-live-preview" id="chatLivePreviewPane" hidden></div>
 
-            <div class="chat-input-row">
+            <div class="chat-composer-shell">
               <textarea
                 id="chatInput"
                 class="chat-textarea"
                 rows="2"
                 spellcheck="false"
-                placeholder="输入加密消息、粘贴截图/GIF、或粘贴 Markdown / SQL / JSON…（Enter 发送，Shift+Enter 换行）"
+                placeholder="输入加密消息、粘贴截图或代码片段…（Enter 发送）"
               ></textarea>
-              <button class="btn-primary chat-send-btn" id="btnSendChat" type="button">
-                <span>发送</span>
-                <span class="kbd-hint">↵</span>
-              </button>
+
+              <div class="chat-composer-toolbar">
+                <div class="chat-toolbar-left">
+                  <button class="chat-tool-btn" id="btnToggleEmoji" type="button" title="表情与贴纸">表情</button>
+                  <button class="chat-tool-btn" id="btnPickChatImage" type="button" title="发送图片或 GIF">图片</button>
+                  <select class="fmt-select" id="chatFormatSelect" title="代码 / 文档格式解析">
+                    <option value="auto">自动格式</option>
+                    <option value="markdown">Markdown</option>
+                    <option value="sql">SQL</option>
+                    <option value="json">JSON</option>
+                    <option value="yaml">YAML</option>
+                    <option value="shell">Shell</option>
+                    <option value="code">代码</option>
+                    <option value="text">纯文本</option>
+                  </select>
+                  <span class="fmt-badge" id="chatDetectedBadge" hidden>SQL</span>
+                </div>
+                <div class="chat-toolbar-right">
+                  <button class="btn-ghost-sm" id="btnChatBeautify" type="button" hidden title="一键格式化 SQL / JSON">格式化</button>
+                  <button class="btn-ghost-sm" id="btnChatPreviewToggle" type="button" title="实时预览">预览</button>
+                  <button class="btn-primary chat-send-btn" id="btnSendChat" type="button">
+                    <span>发送</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>

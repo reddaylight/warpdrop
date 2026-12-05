@@ -73,7 +73,7 @@ function createMainWindow() {
     minWidth: 780,
     minHeight: 540,
     title: 'WarpDrop',
-    backgroundColor: '#090e1a',
+    backgroundColor: '#f6f7fa',
     show: false,
     titleBarStyle: isMac ? 'hiddenInset' : 'default',
     trafficLightPosition: isMac ? { x: 16, y: 16 } : undefined,
