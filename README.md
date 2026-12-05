@@ -55,18 +55,23 @@ If you work daily across **Mac and Windows** on the same Wi-Fi, you have probabl
 
 ## Screenshots
 
-### 1. Multi-Lane Turbo File & Folder Transfer
-Drag and drop multi-GB files or entire project directories onto the main drop zone or directly onto any device card on the left. Automatically engages **8 parallel lanes** and **Reverse-Connect** when a peer's inbound firewall blocks direct TCP.
+### 1. Airy Tactile Light — Multi-Lane Turbo File & Folder Transfer
+Drag and drop multi-GB files or entire project directories onto the sculptural porcelain drop zone or directly onto any device card on the left. Automatically engages **8 parallel lanes** and **Reverse-Connect** when a peer's inbound firewall blocks direct TCP.
 
-<img src="docs/images/preview-files.png" alt="WarpDrop File & Folder Turbo Transfer" width="100%" />
+<img src="docs/images/preview-files.png" alt="WarpDrop Airy Tactile Light File & Folder Turbo Transfer" width="100%" />
 
-### 2. Telegram-Style Zero-Trace E2EE Private Chat, Stickers &amp; SQL/Markdown Rendering
-Switch to **Private Chat / Code** (1v1 encrypted rooms + pinned **LAN-Wide Encrypted Group Room**) or hit **`⚡ 剪贴板秒发`** to send text or screenshots immediately. Every packet is end-to-end encrypted with ephemeral **X25519 + AES-256-GCM** (pure RAM — zero disk history), with **Delete Any Message for Both**, **Clear History for Both**, **Self-Destruct TTL countdown (`🔥`)**, **Emoji / Custom GIF Sticker Packs**, **Quick Reactions**, and inline **Markdown / SQL / JSON** highlighting &amp; beautifying.
+### 2. Zero-Trace E2EE Private Chat, Stickers &amp; SQL/Markdown Rendering
+Switch to **Private Chat** (1v1 encrypted rooms + pinned **LAN-Wide Encrypted Group Room**) or click **`剪贴板速发`** to send clipboard text or screenshots immediately. Every packet is end-to-end encrypted with ephemeral **X25519 + AES-256-GCM** (pure RAM — zero disk history), featuring **Delete Any Message for Both**, **Clear History for Both**, **Self-Destruct TTL countdown**, **Emoji / Custom GIF Sticker Packs**, **Quick Reactions**, and concentric **Markdown / SQL / JSON** highlighting &amp; formatting.
 
-<img src="docs/images/preview-text.png" alt="WarpDrop Telegram-Style E2EE Private Chat & SQL Highlighting" width="100%" />
+<img src="docs/images/preview-text.png" alt="WarpDrop Zero-Trace E2EE Private Chat & SQL Highlighting" width="100%" />
 
-### 3. Fullscreen Markdown & Code Reader
-Expand any received snippet into a distraction-free reader with rendered tables, task lists, nested syntax-highlighted code blocks, raw/rendered toggle, one-click beautify, copy, and format-aware **Save as File** (`.md`, `.sql`, `.json`, `.yml`, `.sh`, `.txt`).
+### 3. One-Click Linear Obsidian Dark Theme
+Prefer working at night? Toggle seamlessly between **Airy Tactile Light** (default) and **Linear Obsidian Dark** right from the top bar, persisted automatically across launches.
+
+<img src="docs/images/preview-dark.png" alt="WarpDrop Linear Obsidian Dark Mode Showcase" width="100%" />
+
+### 4. Fullscreen Markdown & Code Reader
+Expand any received snippet into a distraction-free reader with rendered tables, task lists, nested syntax-highlighted code blocks, raw/rendered toggle, one-click format, copy, and format-aware **Save as File** (`.md`, `.sql`, `.json`, `.yml`, `.sh`, `.txt`).
 
 <img src="docs/images/preview-viewer.png" alt="WarpDrop Fullscreen Markdown & SQL Reader" width="100%" />
 
