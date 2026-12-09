@@ -438,13 +438,6 @@
           <div class="chat-bubble-col">
             ${senderHeader}
             <div class="chat-bubble-wrap">
-              <div class="bubble-hover-actions">
-                <div class="hover-reacts">${quickReacts}</div>
-                <span class="hover-sep"></span>
-                <button class="hover-act-btn" data-msg-reply="${esc(msg.id)}" title="引用回复"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg></button>
-                ${favBtn}
-                <button class="hover-act-btn danger" data-msg-delete="${esc(msg.id)}" title="删除消息（可选同时为对方删除）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button>
-              </div>
               <div class="chat-bubble${isSticker ? ' sticker-bubble' : ''}${msg.status === 'failed' ? ' failed' : ''}">
                 ${replyHtml}
                 ${buildBubbleContentHtml(msg)}
@@ -455,6 +448,13 @@
                   <span class="msg-time">${formatTimeClock(msg.createdAt)}</span>
                   ${statusHtml}
                 </div>
+              </div>
+              <div class="bubble-hover-actions">
+                <div class="hover-reacts">${quickReacts}</div>
+                <span class="hover-sep"></span>
+                <button class="hover-act-btn" data-msg-reply="${esc(msg.id)}" title="引用回复"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg></button>
+                ${favBtn}
+                <button class="hover-act-btn danger" data-msg-delete="${esc(msg.id)}" title="删除消息（可选同时为对方删除）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button>
               </div>
             </div>
             ${reactionsHtml}

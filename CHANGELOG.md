@@ -5,6 +5,16 @@ All notable changes to **WarpDrop** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2026-12-09
+
+### Improved
+- **优化聊天消息功能胶囊位置**：将悬停快捷操作胶囊（Reaction 表情回应、引用回复、复制/收藏、双向删除）统一调整至消息气泡**右下角**（适配浅色 / 暗黑双主题，紧贴气泡底边无缝过渡，不遮挡时间戳、不超出左右与底部边界，彻底避免顶部消息被标题栏裁切）。
+
+## [2.1.0] - 2026-12-06
+
+### Added
+- **全新双主题视觉重构**：新增 Airy Tactile Light 浅色主题与 Linear Dark 暗黑主题一键切换，全面升级圆角、排版、图标与双语展示截图。
+
 ## [2.0.1] - 2026-12-04
 
 ### Fixed

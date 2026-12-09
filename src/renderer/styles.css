@@ -1255,10 +1255,10 @@ body.platform-darwin .topbar {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 20px;
+  padding: 18px 20px 48px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .chat-empty-state {
@@ -1314,7 +1314,8 @@ body.platform-darwin .topbar {
   color: var(--text-secondary);
 }
 
-.chat-row { display: flex; width: 100%; }
+.chat-row { position: relative; display: flex; width: 100%; z-index: 1; }
+.chat-row:hover { z-index: 20; }
 .chat-row.out { justify-content: flex-end; }
 .chat-row.in { justify-content: flex-start; }
 
@@ -1341,12 +1342,21 @@ body.platform-darwin .topbar {
   font-size: 10.5px;
 }
 
-.chat-bubble-wrap { position: relative; max-width: 100%; }
+.chat-bubble-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+}
+
+.chat-row.out .chat-bubble-wrap { align-items: flex-end; }
+.chat-row.in .chat-bubble-wrap { align-items: flex-start; min-width: 262px; }
 
 .bubble-hover-actions {
   position: absolute;
-  top: -34px;
-  z-index: 10;
+  top: calc(100% - 4px);
+  right: 4px;
+  z-index: 25;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -1357,13 +1367,10 @@ body.platform-darwin .topbar {
   box-shadow: var(--shadow-elevated);
   opacity: 0;
   pointer-events: none;
-  transform: translateY(4px);
+  transform: translateY(-4px);
   transition: opacity 0.14s ease, transform 0.14s ease;
   white-space: nowrap;
 }
-
-.chat-row.out .bubble-hover-actions { right: 0; }
-.chat-row.in .bubble-hover-actions { left: 0; }
 
 .chat-bubble-wrap:hover .bubble-hover-actions,
 .bubble-hover-actions:hover {
@@ -1422,6 +1429,7 @@ body.platform-darwin .topbar {
   border-radius: 18px;
   background: var(--bg-soft);
   color: var(--text-ink);
+  width: fit-content;
   max-width: 100%;
   min-width: 84px;
 }
